@@ -86,6 +86,35 @@ const CONFIG = {
   // Enemy kinds. hp = hits needed, score = points for the kill.
   ENEMY_TYPES: {
     basic: { speed: 30, bulletSpeed: 120, hp: 1, score: 100, color: '#8b97b0', shape: 'basic' },
+    // Fast: quick on its treads, ordinary gun.
+    fast:  { speed: 58, bulletSpeed: 140, hp: 1, score: 200, color: '#d8b45c', shape: 'fast' },
+    // Power: normal speed, but its shells fly almost twice as fast.
+    power: { speed: 34, bulletSpeed: 230, hp: 1, score: 300, color: '#b07ad6', shape: 'power' },
+    // Armor: slow and takes 4 hits. hpColors[hp - 1] is its colour at each
+    // remaining hit point, so it visibly changes colour as it is worn down.
+    armor: { speed: 26, bulletSpeed: 150, hp: 4, score: 400, color: '#4d7fd1', shape: 'armor',
+             hpColors: ['#9aa3b8', '#d9b45a', '#6fae5a', '#4d7fd1'] },
+  },
+
+  // Order the kinds are listed in on the intro and summary screens.
+  ENEMY_ORDER: ['basic', 'fast', 'power', 'armor'],
+
+  // Flashing "bonus" tanks. The Nth enemy to enter (counting from 1) flashes,
+  // and hitting it makes a power-up appear on the field.
+  BONUS: {
+    flashingAt: [4, 11, 18],
+    flashColor: '#ff4d5e',
+  },
+
+  // Power-ups. weights = how likely each one is to be picked when one appears.
+  POWERUPS: {
+    lifetime: 18,         // seconds a power-up stays on the field (it blinks near the end)
+    score: 500,           // points for picking one up
+    helmetTime: 10,       // Helmet: seconds of shield
+    clockTime: 10,        // Clock: seconds enemies stay frozen
+    shovelTime: 18,       // Shovel: seconds the beacon wall stays steel
+    shovelWarn: 3,        // ...and it flickers back to brick for this long at the end
+    weights: { star: 3, helmet: 2, clock: 2, shovel: 2, tank: 1, grenade: 2 },
   },
 
   // Enemy AI. Biases are chances (0..1) used whenever an enemy picks a new
@@ -108,13 +137,15 @@ const CONFIG = {
   STORAGE_KEY: 'brickfront.hiScore',
 
   TIMING: {
-    intro: 1.8,         // "STAGE n" card
+    intro: 2.2,         // "STAGE n" card
     clearDelay: 2.0,    // pause after the last enemy dies
-    clearScreen: 2.2,   // "STAGE CLEAR" card
-    gameOverDelay: 1.6, // pause after the beacon falls / last life is lost
+    clearScreen: 1.6,   // "STAGE CLEAR" banner before the score summary
+    tallyStep: 0.12,    // summary: seconds per counted tank
+    summaryHold: 2.5,   // summary: how long the totals stay up (Enter skips)
+    gameOverDelay: 2.4, // "GAME OVER" banner before the final score screen
   },
 
-  AUDIO: { volume: 0.35 },
+  AUDIO: { volume: 0.35, engine: true },   // engine: the player's tank hum
 
   // Fixed positions in big-tile coordinates [column, row].
   PLAYER_SPAWN: [4, 12],
@@ -143,11 +174,12 @@ const CONFIG = {
    *  spawns are placed automatically, so whatever you write there is
    *  replaced (keep those tiles '.' to make the map read clearly).
    *  enemies: how many of each kind this stage sends (20 in total).
+   *  Kinds: basic, fast, power, armor (see ENEMY_TYPES).
    * --------------------------------------------------------------- */
   STAGES: [
     {
       name: 'FIRST LIGHT',
-      enemies: { basic: 20 },
+      enemies: { basic: 18, fast: 2 },
       map: [
         '.............',
         '.BB..BBB..BB.',
@@ -166,7 +198,7 @@ const CONFIG = {
     },
     {
       name: 'RIVER CROSSING',
-      enemies: { basic: 20 },
+      enemies: { basic: 14, fast: 4, power: 2 },
       map: [
         '.............',
         '.B.B.BSB.B.B.',
@@ -185,7 +217,7 @@ const CONFIG = {
     },
     {
       name: 'FROSTBITE',
-      enemies: { basic: 20 },
+      enemies: { basic: 10, fast: 6, power: 2, armor: 2 },
       map: [
         '.............',
         '.SBBIIIIIBBS.',
@@ -204,7 +236,7 @@ const CONFIG = {
     },
     {
       name: 'IRONWORKS',
-      enemies: { basic: 20 },
+      enemies: { basic: 8, fast: 4, power: 4, armor: 4 },
       map: [
         '.............',
         '.SS.BBBBB.SS.',
@@ -223,7 +255,7 @@ const CONFIG = {
     },
     {
       name: 'CANOPY',
-      enemies: { basic: 20 },
+      enemies: { basic: 6, fast: 6, power: 4, armor: 4 },
       map: [
         '.............',
         'FFFF.FFF.FFFF',
@@ -242,7 +274,7 @@ const CONFIG = {
     },
     {
       name: 'LAST STAND',
-      enemies: { basic: 20 },
+      enemies: { basic: 4, fast: 6, power: 4, armor: 6 },
       map: [
         '.............',
         '.B.S.B.B.S.B.',
@@ -489,6 +521,99 @@ const ICONS = {
   ],
 };
 
+// Power-up badges: a 12x12 picture drawn inside a 16x16 frame.
+// Y gold, W white, K ink, H steel blue, D dark blue, S grey, G/T/B/L greens, R red.
+const POWERUP_ART = {
+  star: [
+    '.....YY.....',
+    '.....YY.....',
+    '....YYYY....',
+    'YYYYYWYYYYYY',
+    '.YYYWYYYYYY.',
+    '..YYYYYYYY..',
+    '...YYYYYY...',
+    '...YYYYYY...',
+    '..YYY..YYY..',
+    '..YY....YY..',
+    '.YY......YY.',
+    '............',
+  ],
+  helmet: [
+    '............',
+    '....HHHH....',
+    '..HHWHHHHH..',
+    '.HHWHHHHHHH.',
+    '.HWHHHHHHHH.',
+    'HHHHHHHHHHHH',
+    'HHHHHHHHHHHH',
+    'DDDDDDDDDDDD',
+    'HD........DH',
+    'HD........DH',
+    '.D........D.',
+    '............',
+  ],
+  clock: [
+    '...KKKKKK...',
+    '..KWWWWWWK..',
+    '.KWWWKWWWWK.',
+    'KWWWWKWWWWWK',
+    'KWWWWKWWWWWK',
+    'KWWWWKKKKWWK',
+    'KWWWWWWWWWWK',
+    'KWWWWWWWWWWK',
+    '.KWWWWWWWWK.',
+    '..KWWWWWWK..',
+    '...KKKKKK...',
+    '............',
+  ],
+  shovel: [
+    '........KKK.',
+    '........K.K.',
+    '........KKK.',
+    '.......K....',
+    '......K.....',
+    '.....K......',
+    '..SSSK......',
+    '.SWSSS......',
+    '.SSSSS......',
+    '.SSSS.......',
+    '..SS........',
+    '............',
+  ],
+  tank: [
+    '.....GG.....',
+    '.....GG.....',
+    '.TT.BGGB.TT.',
+    '.TTBBBBBBTT.',
+    '.TTBLLLLBTT.',
+    '.TTBLBBLBTT.',
+    '.TTBLBBLBTT.',
+    '.TTBBBBBBTT.',
+    '.TTGGGGGGTT.',
+    '.TT......TT.',
+    '............',
+    '............',
+  ],
+  grenade: [
+    '.......R.Y..',
+    '........Y...',
+    '.......K.R..',
+    '....KKKK....',
+    '...KKKKKK...',
+    '..KKWKKKKK..',
+    '..KWKKKKKK..',
+    '..KKKKKKKK..',
+    '..KKKKKKKK..',
+    '...KKKKKK...',
+    '....KKKK....',
+    '............',
+  ],
+};
+const POWERUP_COLORS = {
+  Y: '#ffd166', W: '#ffffff', K: '#22253a', H: '#5aa9e6', D: '#2f5f8a', S: '#8d99a6',
+  G: '#1f7a4f', T: '#174634', B: '#38c9a0', L: '#9ff0d6', R: '#ff4d5e',
+};
+
 // 5x7 bitmap font; each number is one row, bit 4 = leftmost pixel.
 const FONT = {
   A: [14, 17, 17, 17, 31, 17, 17], B: [30, 17, 17, 30, 17, 17, 30], C: [14, 17, 16, 16, 16, 17, 14],
@@ -574,6 +699,22 @@ const Sprites = {
     const key = `icon|${name}|${JSON.stringify(colors)}`;
     if (!this.cache.has(key)) this.cache.set(key, this.fromRows(ICONS[name], colors));
     return this.cache.get(key);
+  },
+
+  /** A 16x16 power-up badge. `lit` switches the frame between two colours. */
+  powerUp(name, lit) {
+    const key = `pow|${name}|${lit ? 1 : 0}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const [c, ctx] = makeCanvas(16, 16);
+    ctx.fillStyle = lit ? '#ff7a3d' : '#ffd166';      // frame
+    ctx.fillRect(1, 0, 14, 16); ctx.fillRect(0, 1, 16, 14);
+    ctx.fillStyle = '#efe9da';                          // card
+    ctx.fillRect(1, 1, 14, 14);
+    POWERUP_ART[name].forEach((row, y) => [...row].forEach((ch, x) => {
+      if (ch !== '.') { ctx.fillStyle = POWERUP_COLORS[ch]; ctx.fillRect(x + 2, y + 2, 1, 1); }
+    }));
+    this.cache.set(key, c);
+    return c;
   },
 
   /** 8x8 terrain textures; water has two animation frames. */
@@ -721,7 +862,62 @@ class GameAudio {
       pause:    () => this.melody([660, 990], 0.07, 'square', 0.08),
       gameover: () => this.melody([392, 330, 262, 196], 0.22, 'triangle', 0.25),
       select:   () => this.tone(880, 0.05, { vol: 0.07 }),
+      // power-ups and bonus tanks
+      bonus:    () => this.melody([988, 1319, 988, 1319, 1760], 0.045, 'square', 0.08),
+      powerup:  () => this.melody([523, 659, 784, 1047, 1319, 1568], 0.045, 'square', 0.1),
+      freeze:   () => { this.tone(2093, 0.5, { type: 'triangle', vol: 0.12, to: 523 }); this.tone(1568, 0.35, { type: 'triangle', vol: 0.06, delay: 0.08, to: 784 }); },
+      shovel:   () => { this.melody([392, 523, 392, 523, 659], 0.06, 'square', 0.09); this.noise(0.12, { vol: 0.1, freq: 2400, delay: 0.3 }); },
+      grenade:  () => { this.noise(1.0, { vol: 0.75, freq: 1600, to: 50 }); this.tone(70, 0.9, { type: 'sawtooth', vol: 0.25, to: 25 }); },
+      armor:    () => { this.tone(620, 0.09, { type: 'triangle', vol: 0.2, to: 410 }); this.noise(0.04, { vol: 0.08, freq: 4000 }); },
+      // screens
+      tally:    () => this.tone(1320, 0.035, { vol: 0.06 }),
+      total:    () => this.melody([784, 1047], 0.08, 'square', 0.09),
+      hiscore:  () => this.melody([523, 659, 784, 659, 784, 1047, 1319], 0.09, 'square', 0.1),
+      intro:    () => this.melody([262, 330, 392, 523], 0.07, 'triangle', 0.15),
     };
+
+    // Engine hum: one long-running oscillator whose level and pitch follow
+    // the player's tank (see engine()).
+    this.engineMode = 'off';
+    this.engineNodes = null;
+  }
+
+  /**
+   * Sets the player's engine sound: 'off', 'idle' or 'move'. Cheap to call
+   * every frame; it only touches the audio graph when the mode changes.
+   */
+  engine(mode) {
+    if (!this.ctx || !CONFIG.AUDIO.engine) return;
+    if (mode === this.engineMode) return;
+    this.engineMode = mode;
+    if (!this.engineNodes) {
+      const ctx = this.ctx;
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 340;
+      // A slow square wave wobbles the volume to give the hum a "chug".
+      const am = ctx.createGain();
+      am.gain.value = 0.65;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'square';
+      lfo.frequency.value = 11;
+      const lfoDepth = ctx.createGain();
+      lfoDepth.gain.value = 0.35;
+      lfo.connect(lfoDepth).connect(am.gain);
+      const level = ctx.createGain();
+      level.gain.value = 0;
+      osc.connect(filter).connect(am).connect(level).connect(this.out);
+      osc.start(); lfo.start();
+      this.engineNodes = { osc, lfo, level };
+    }
+    const { osc, lfo, level } = this.engineNodes;
+    const t = this.ctx.currentTime;
+    const vol = mode === 'move' ? 0.07 : mode === 'idle' ? 0.035 : 0;
+    level.gain.setTargetAtTime(vol, t, 0.04);
+    osc.frequency.setTargetAtTime(mode === 'move' ? 74 : 48, t, 0.06);
+    lfo.frequency.setTargetAtTime(mode === 'move' ? 16 : 9, t, 0.06);
   }
 
   /** Browsers only allow audio after a user gesture, so this runs on the first key press. */
@@ -871,9 +1067,16 @@ class GameMap {
     for (let y = y0 / c; y < y1 / c; y++) for (let x = x0 / c; x < x1 / c; x++) this.set(x, y, type);
   }
 
-  /** Rebuilds the wall around the beacon from `type` (T.BRICK or T.STEEL). */
-  buildFort(type) {
-    for (const [x, y] of this.fortCells) this.set(x, y, type);
+  /**
+   * Rebuilds the wall around the beacon from `type` (T.BRICK or T.STEEL).
+   * `skip(cx, cy)` may return true for cells to leave alone (used so a wall
+   * is never built on top of a tank).
+   */
+  buildFort(type, skip) {
+    for (const [x, y] of this.fortCells) {
+      if (skip && skip(x, y)) continue;
+      this.set(x, y, type);
+    }
   }
 
   /** Calls fn(type, cx, cy) for every cell under a pixel rectangle; stops if fn returns true. */
@@ -1263,7 +1466,8 @@ class PlayerTank extends Tank {
 }
 
 class EnemyTank extends Tank {
-  constructor(game, kind, x, y) {
+  /** bonus = a flashing tank that releases a power-up when the player hits it. */
+  constructor(game, kind, x, y, bonus = false) {
     const def = CONFIG.ENEMY_TYPES[kind];
     super(game, {
       x, y, dir: 'down', team: 'enemy', shape: def.shape, color: def.color,
@@ -1275,6 +1479,14 @@ class EnemyTank extends Tank {
     this.turnClock = rand(CONFIG.AI.turnMin, CONFIG.AI.turnMax);
     this.fireClock = rand(CONFIG.AI.fireMin, CONFIG.AI.fireMax);
     this.stuck = 0;
+    this.bonus = bonus;
+  }
+
+  /** Flashing for bonus tanks; armor tanks change colour as they lose hit points. */
+  drawColor(tick) {
+    if (this.bonus && ((tick >> 3) & 1)) return CONFIG.BONUS.flashColor;
+    if (this.def.hpColors) return this.def.hpColors[clamp(this.hp, 1, this.def.hpColors.length) - 1];
+    return this.color;
   }
 
   /** A direction that heads roughly toward a point. */
@@ -1332,13 +1544,61 @@ class EnemyTank extends Tank {
   }
 
   hit(byPlayer) {
+    // The first player hit on a flashing tank releases its power-up.
+    if (this.bonus && byPlayer) {
+      this.bonus = false;
+      this.game.spawnPowerUp();
+    }
     this.hp--;
-    if (this.hp > 0) { this.game.audio.play('hit'); return; }
+    if (this.hp > 0) { this.game.audio.play(this.def.hpColors ? 'armor' : 'hit'); return; }
+    this.destroy(byPlayer);
+  }
+
+  /** Blows the tank up outright (also used by the Grenade power-up). */
+  destroy(byPlayer) {
+    if (!this.alive) return;
     this.alive = false;
     this.game.explode(this.cx, this.cy, 'big');
     this.game.audio.play('boom');
     this.game.onEnemyKilled(this, byPlayer);
   }
+}
+
+/* =====================================================================
+ *  PowerUp: a pickup lying on the field. Only the player can collect it.
+ * ===================================================================== */
+class PowerUp {
+  constructor(type, x, y) {
+    this.type = type;     // a key of POWERUP_ART / CONFIG.POWERUPS.weights
+    this.x = x; this.y = y;
+    this.size = 16;
+    this.life = CONFIG.POWERUPS.lifetime;
+    this.alive = true;
+  }
+
+  update(dt) {
+    this.life -= dt;
+    if (this.life <= 0) this.alive = false;
+  }
+
+  /** Overlap test with a small inset so a pickup needs a real touch. */
+  touches(tank) {
+    return overlap(this.x + 2, this.y + 2, 12, 12, tank.x, tank.y, tank.size, tank.size);
+  }
+
+  draw(ctx, tick) {
+    // Blink faster during the last few seconds.
+    if (this.life < 4 && ((tick >> 2) & 1)) return;
+    ctx.drawImage(Sprites.powerUp(this.type, (tick >> 3) & 1), Math.round(this.x), Math.round(this.y));
+  }
+}
+
+/** Picks a key from { key: weight } at random, in proportion to the weights. */
+function weightedPick(weights) {
+  const entries = Object.entries(weights).filter(([, w]) => w > 0);
+  let r = Math.random() * entries.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of entries) { if ((r -= w) < 0) return k; }
+  return entries[entries.length - 1][0];
 }
 
 /** Four-point star shown while a tank materializes. */
@@ -1437,7 +1697,18 @@ class UI {
     ctx.drawImage(Sprites.icon('flag', { x: C.panelInk, r: C.accent }), px, sy);
     this.text(ctx, g.stageNumber, px + 2, sy + 10, C.panelInk);
 
+    // Power-ups still running: clock (freeze) and shovel (steel wall).
+    let bx = px;
+    if (g.freezeTimer > 0 && (g.freezeTimer > 2 || ((g.tick >> 3) & 1))) { ctx.drawImage(Sprites.powerUp('clock', 0), bx, CONFIG.FIELD_Y + 176); bx += 18; }
+    if (g.shovelTimer > 0) ctx.drawImage(Sprites.powerUp('shovel', 0), bx, CONFIG.FIELD_Y + 176);
+
     if (g.audio.muted) this.text(ctx, 'MUTE', px, CONFIG.FIELD_Y + 196, C.dim);
+  }
+
+  /** Colour a tank kind is drawn in on menus. */
+  kindColor(kind) {
+    const def = CONFIG.ENEMY_TYPES[kind];
+    return def.hpColors ? def.hpColors[def.hpColors.length - 1] : def.color;
   }
 
   drawTitle(ctx) {
@@ -1447,10 +1718,12 @@ class UI {
     this.text(ctx, 'HI ' + String(g.hiScore).padStart(6, '0'), W / 2, 12, C.accent, 1, 'center');
     this.brickText(ctx, 'BRICK', W / 2, 32);
     this.brickText(ctx, 'FRONT', W / 2, 68);
-    // a little parade of tanks
-    const kinds = [['player', CONFIG.PLAYER.color, 'right'], ['basic', '#8b97b0', 'left']];
-    ctx.drawImage(Sprites.tank(kinds[0][0], kinds[0][1], kinds[0][2], (g.tick >> 3) & 1), W / 2 - 28, 102);
-    ctx.drawImage(Sprites.tank(kinds[1][0], kinds[1][1], kinds[1][2], (g.tick >> 3) & 1), W / 2 + 12, 102);
+    // a little parade: the player facing the four enemy kinds
+    const frame = (g.tick >> 3) & 1;
+    ctx.drawImage(Sprites.tank('player', CONFIG.PLAYER.color, 'right', frame), W / 2 - 56, 102);
+    CONFIG.ENEMY_ORDER.forEach((kind, i) => {
+      ctx.drawImage(Sprites.tank(CONFIG.ENEMY_TYPES[kind].shape, this.kindColor(kind), 'left', frame), W / 2 - 20 + i * 20, 102);
+    });
     this.text(ctx, 'DEFEND THE BEACON', W / 2, 124, C.dim, 1, 'center');
 
     const n = CONFIG.STAGES.length;
@@ -1468,27 +1741,86 @@ class UI {
     const g = this.game, C = CONFIG.COLORS;
     ctx.fillStyle = C.frame;
     ctx.fillRect(0, 0, CONFIG.VIEW_W, CONFIG.VIEW_H);
-    this.text(ctx, `STAGE ${g.stageNumber}`, CONFIG.VIEW_W / 2, 100, C.text, 2, 'center');
-    this.text(ctx, g.stage.name, CONFIG.VIEW_W / 2, 124, C.accent, 1, 'center');
+    const W = CONFIG.VIEW_W;
+    this.text(ctx, `STAGE ${g.stageNumber}`, W / 2, 84, C.text, 2, 'center');
+    this.text(ctx, g.stage.name, W / 2, 108, C.accent, 1, 'center');
+
+    // The enemy roster for this stage: one tank per kind with its count.
+    const kinds = CONFIG.ENEMY_ORDER.filter(k => g.queue.includes(k));
+    const slot = 44, x0 = W / 2 - (kinds.length * slot) / 2;
+    kinds.forEach((kind, i) => {
+      const x = x0 + i * slot;
+      const n = g.queue.filter(k => k === kind).length;
+      ctx.drawImage(Sprites.tank(CONFIG.ENEMY_TYPES[kind].shape, this.kindColor(kind), 'down', 0), x + 2, 132);
+      this.text(ctx, 'X' + n, x + 20, 137, C.panelInk);
+    });
+    this.text(ctx, 'FLASHING TANKS DROP POWER-UPS', W / 2, 168, C.dim, 1, 'center');
+  }
+
+  /** Score summary after a cleared stage: the player's kills counted up per kind. */
+  drawSummary(ctx) {
+    const g = this.game, C = CONFIG.COLORS, W = CONFIG.VIEW_W, t = g.tally;
+    ctx.fillStyle = C.field;
+    ctx.fillRect(0, 0, W, CONFIG.VIEW_H);
+    this.text(ctx, 'HI ' + String(g.hiScore).padStart(6, '0'), W / 2, 14, C.accent, 1, 'center');
+    this.text(ctx, `STAGE ${g.stageNumber} CLEAR`, W / 2, 32, C.text, 2, 'center');
+    this.text(ctx, 'SCORE ' + String(g.score).padStart(6, '0'), W / 2, 56, C.text, 1, 'center');
+
+    let total = 0;
+    CONFIG.ENEMY_ORDER.forEach((kind, i) => {
+      const y = 78 + i * 24;
+      const def = CONFIG.ENEMY_TYPES[kind];
+      const n = i < t.row ? (g.playerKills[kind] || 0) : i === t.row ? t.count : null;
+      ctx.drawImage(Sprites.tank(def.shape, this.kindColor(kind), 'left', 0), 172, y - 4);
+      if (n === null) return;
+      total += n;
+      this.text(ctx, String(n * def.score), 92, y, C.text, 1, 'right');
+      this.text(ctx, 'PTS', 98, y, C.dim);
+      this.text(ctx, String(n), 150, y, C.text, 1, 'right');
+      this.text(ctx, '<', 158, y, C.accent);
+    });
+
+    ctx.fillStyle = C.panelInk;
+    ctx.fillRect(96, 172, 92, 1);
+    if (t.done) {
+      this.text(ctx, 'TOTAL', 98, 180, C.text);
+      this.text(ctx, String(total), 150, 180, C.accent, 1, 'right');
+      if ((g.tick >> 5) & 1) this.text(ctx, 'PRESS ENTER', W / 2, 210, C.dim, 1, 'center');
+    }
+  }
+
+  /** Final card after the game ends. */
+  drawGameOver(ctx) {
+    const g = this.game, C = CONFIG.COLORS, W = CONFIG.VIEW_W;
+    ctx.fillStyle = C.field;
+    ctx.fillRect(0, 0, W, CONFIG.VIEW_H);
+    this.brickText(ctx, 'GAME', W / 2, 30);
+    this.brickText(ctx, 'OVER', W / 2, 66);
+    this.text(ctx, 'SCORE ' + String(g.score).padStart(6, '0'), W / 2, 116, C.text, 1, 'center');
+    this.text(ctx, 'HI    ' + String(g.hiScore).padStart(6, '0'), W / 2, 128, C.accent, 1, 'center');
+    if (g.newHi && ((g.tick >> 3) & 1)) this.text(ctx, 'NEW HI SCORE!', W / 2, 146, C.danger, 1, 'center');
+    const why = g.map.base.destroyed ? 'THE BEACON FELL' : 'NO TANKS LEFT';
+    this.text(ctx, why, W / 2, 166, C.dim, 1, 'center');
+    this.text(ctx, `REACHED STAGE ${g.stageNumber}`, W / 2, 178, C.dim, 1, 'center');
+    if ((g.tick >> 5) & 1) this.text(ctx, 'PRESS ENTER', W / 2, 206, C.text, 1, 'center');
   }
 
   /** Overlay drawn on top of the field (pause, clear, game over). */
   drawOverlay(ctx) {
     const g = this.game, C = CONFIG.COLORS;
     const cx = CONFIG.FIELD_X + 104, cy = CONFIG.FIELD_Y + 104;
-    const banner = (label, color) => {
+    const banner = (label, color, y = cy) => {
       const w = this.textWidth(label, 2) + 16;
       ctx.fillStyle = 'rgba(7,8,15,0.78)';
-      ctx.fillRect(cx - w / 2, cy - 14, w, 28);
-      this.text(ctx, label, cx, cy - 7, color, 2, 'center');
+      ctx.fillRect(cx - w / 2, y - 14, w, 28);
+      this.text(ctx, label, cx, y - 7, color, 2, 'center');
     };
     if (g.state === 'play' && g.paused && ((g.tick >> 4) & 1)) banner('PAUSE', C.accent);
     if (g.state === 'clear') banner('STAGE CLEAR', C.text);
     if (g.state === 'gameover') {
-      banner('GAME OVER', C.danger);
-      if (g.stateTime > CONFIG.TIMING.gameOverDelay && ((g.tick >> 5) & 1)) {
-        this.text(ctx, 'PRESS ENTER', cx, cy + 22, C.text, 1, 'center');
-      }
+      // The banner rises from the bottom of the field, then holds.
+      const rise = Math.max(0, 1 - g.stateTime / 1.2);
+      banner('GAME OVER', C.danger, Math.round(cy + rise * 110));
     }
   }
 }
@@ -1496,8 +1828,8 @@ class UI {
 
 /* =====================================================================
  *  10. Game: state machine, fixed-timestep loop and rendering.
- *  States: title -> intro -> play -> clear -> intro (next stage) ...
- *          play -> gameover -> title
+ *  States: title -> intro -> play -> clear -> summary -> intro (next stage) ...
+ *          play -> gameover (banner, then final score card) -> title
  * ===================================================================== */
 class Game {
   constructor(canvas) {
@@ -1556,6 +1888,9 @@ class Game {
 
   newGame(stageIndex) {
     this.score = 0;
+    this.startHi = this.hiScore;     // to tell whether this run set a new record
+    this.newHi = false;
+    this.audio.play('intro');
     this.nextLifeAt = CONFIG.EXTRA_LIFE_EVERY;
     this.loop = 0;                   // how many times every stage has been cleared
     this.stageIndex = stageIndex;
@@ -1571,7 +1906,12 @@ class Game {
     this.bullets = [];
     this.enemies = [];
     this.effects = [];
-    this.kills = {};                 // kills per enemy kind this stage
+    this.kills = {};                 // kills per enemy kind this stage (any cause)
+    this.playerKills = {};           // kills per kind scored by the player (summary tally)
+    this.powerUp = null;             // the power-up lying on the field, if any
+    this.freezeTimer = 0;            // Clock: seconds enemies stay frozen
+    this.shovelTimer = 0;            // Shovel: seconds the beacon wall stays steel
+    this.fortSteel = false;
     this.paused = false;
     this.ending = 0;                 // > 0 while the game-over pause runs
     this.clearClock = 0;
@@ -1615,14 +1955,91 @@ class Game {
       this.audio.play('life');
     }
     if (this.score > this.hiScore) this.hiScore = this.score;
+    if (this.score > this.startHi) this.newHi = true;
   }
 
   /** Called whenever an enemy is destroyed. Power-up drops hook in here. */
   onEnemyKilled(enemy, byPlayer) {
     this.kills[enemy.kind] = (this.kills[enemy.kind] || 0) + 1;
     if (byPlayer) {
+      this.playerKills[enemy.kind] = (this.playerKills[enemy.kind] || 0) + 1;
       this.addScore(enemy.def.score);
       this.effects.push({ kind: 'score', x: enemy.cx, y: enemy.cy, t: 0, dur: CONFIG.SCORE_POPUP_TIME, text: String(enemy.def.score) });
+    }
+  }
+
+  /* ---------- power-ups ---------- */
+
+  /** Drops a random power-up on an open spot (replacing any already lying there). */
+  spawnPowerUp() {
+    const type = weightedPick(CONFIG.POWERUPS.weights);
+    const m = this.map, base = m.base;
+    let x = 0, y = 0;
+    for (let tries = 0; tries < 60; tries++) {
+      x = ((Math.random() * 25) | 0) * 8;   // 0..192, on the 8px grid
+      y = ((Math.random() * 24) | 0) * 8;   // 0..184, so never on the very bottom row
+      if (overlap(x, y, 16, 16, base.x - 16, base.y - 16, 48, 32)) continue;  // not on the fort
+      // Avoid spots the player can't reach (water, steel).
+      if (!m.forCells(x, y, 16, 16, t => t === T.WATER || t === T.STEEL)) break;
+    }
+    this.powerUp = new PowerUp(type, x, y);
+    this.audio.play('bonus');
+  }
+
+  /** Applies a collected power-up. */
+  collectPowerUp(pu) {
+    const P = CONFIG.POWERUPS, player = this.player;
+    pu.alive = false;
+    this.powerUp = null;
+    this.addScore(P.score);
+    this.effects.push({ kind: 'score', x: pu.x + 8, y: pu.y + 8, t: 0, dur: CONFIG.SCORE_POPUP_TIME, text: String(P.score) });
+    this.audio.play('powerup');
+    switch (pu.type) {
+      case 'star':   player.powerUp(); break;
+      case 'helmet': player.shield = Math.max(player.shield, P.helmetTime); break;
+      case 'clock':  this.freezeTimer = P.clockTime; this.audio.play('freeze'); break;
+      case 'shovel': this.shovelTimer = P.shovelTime; this.buildFort(T.STEEL); this.audio.play('shovel'); break;
+      case 'tank':   player.lives++; this.audio.play('life'); break;
+      case 'grenade':
+        // Destroys every enemy on the field. Like a cleared wave, it scores nothing.
+        for (const e of this.enemies) e.destroy(false);
+        this.audio.play('grenade');
+        break;
+    }
+  }
+
+  /** Rebuilds the beacon wall, leaving out any cell a tank is sitting on. */
+  buildFort(type) {
+    if (this.map.base.destroyed) return;
+    const c = CONFIG.CELL;
+    const tanks = this.allTanks().filter(t => t.alive);
+    this.map.buildFort(type, (cx, cy) => tanks.some(t => overlap(cx * c, cy * c, c, c, t.x, t.y, t.size, t.size)));
+    this.fortSteel = type === T.STEEL;
+  }
+
+  /** Timers for power-ups: freeze, shovel wall and the pickup on the field. */
+  updatePowerUps(dt) {
+    if (this.freezeTimer > 0) this.freezeTimer = Math.max(0, this.freezeTimer - dt);
+    const frozen = this.freezeTimer > 0;
+    for (const e of this.enemies) e.frozen = frozen;
+
+    if (this.shovelTimer > 0) {
+      this.shovelTimer -= dt;
+      if (this.shovelTimer <= 0) {
+        this.shovelTimer = 0;
+        this.buildFort(T.BRICK);
+      } else if (this.shovelTimer < CONFIG.POWERUPS.shovelWarn) {
+        // Flicker between steel and brick to warn that it is wearing off.
+        const steel = Math.floor(this.shovelTimer * 4) % 2 === 0;
+        if (steel !== this.fortSteel) this.buildFort(steel ? T.STEEL : T.BRICK);
+      }
+    }
+
+    const pu = this.powerUp;
+    if (pu) {
+      pu.update(dt);
+      if (!pu.alive) this.powerUp = null;
+      else if (this.player.active && pu.touches(this.player)) this.collectPowerUp(pu);
     }
   }
 
@@ -1640,7 +2057,39 @@ class Game {
   gameOver() {
     this.setState('gameover');
     this.saveHiScore();
+    this.hiFanfare = false;
     this.audio.play('gameover');
+  }
+
+  /* ---------- score summary between stages ---------- */
+  startSummary() {
+    this.setState('summary');
+    // row = which enemy kind is being counted, count = how far it has got.
+    this.tally = { row: 0, count: 0, clock: 0, done: false, doneAt: 0 };
+  }
+
+  updateSummary(dt) {
+    const t = this.tally, kinds = CONFIG.ENEMY_ORDER, step = CONFIG.TIMING.tallyStep;
+    if (!t.done) {
+      t.clock += dt;
+      while (!t.done && t.clock >= step) {
+        t.clock -= step;
+        if (t.count < (this.playerKills[kinds[t.row]] || 0)) {
+          t.count++;
+          this.audio.play('tally');
+        } else if (++t.row >= kinds.length) {
+          t.done = true; t.doneAt = this.stateTime;
+          this.audio.play('total');
+        } else {
+          t.count = 0;
+        }
+      }
+    }
+    if (this.input.wasPressed('start')) {
+      if (!t.done) { t.done = true; t.row = kinds.length; t.doneAt = this.stateTime; this.audio.play('total'); }
+      else { this.nextStage(); return; }
+    }
+    if (t.done && this.stateTime - t.doneAt >= CONFIG.TIMING.summaryHold) this.nextStage();
   }
 
   /* ---------- per-bullet collision ---------- */
@@ -1730,13 +2179,24 @@ class Game {
         if (!this.paused) this.updatePlay(dt);
         break;
       case 'clear':
-        if (this.stateTime >= CONFIG.TIMING.clearScreen) this.nextStage();
+        if (this.stateTime >= CONFIG.TIMING.clearScreen) this.startSummary();
+        break;
+      case 'summary':
+        this.updateSummary(dt);
         break;
       case 'gameover':
         this.updateEffects(dt);
-        if (this.stateTime > CONFIG.TIMING.gameOverDelay && input.wasPressed('start')) this.setState('title');
+        if (this.stateTime > CONFIG.TIMING.gameOverDelay) {
+          if (this.newHi && !this.hiFanfare) { this.hiFanfare = true; this.audio.play('hiscore'); }
+          if (input.wasPressed('start')) this.setState('title');
+        }
         break;
     }
+
+    // Engine hum follows the player's tank while a stage is being played.
+    const p = this.player;
+    const driving = this.state === 'play' && !this.paused && p && p.active && this.ending <= 0;
+    this.audio.engine(driving ? (p.moving ? 'move' : 'idle') : 'off');
   }
 
   updatePlay(dt) {
@@ -1746,6 +2206,7 @@ class Game {
     for (const b of this.bullets) if (b.alive) b.update(dt, this);
     this.bullets = this.bullets.filter(b => b.alive);
     this.enemies = this.enemies.filter(e => e.alive);
+    this.updatePowerUps(dt);
     this.updateEffects(dt);
 
     if (this.ending > 0) {
@@ -1778,7 +2239,10 @@ class Game {
     for (const t of this.allTanks()) {
       if (t.alive && overlap(x, y, 16, 16, t.x, t.y, t.size, t.size)) return;
     }
-    this.enemies.push(new EnemyTank(this, this.queue.shift(), x, y));
+    const bonus = CONFIG.BONUS.flashingAt.includes(this.spawnIndex + 1);
+    const enemy = new EnemyTank(this, this.queue.shift(), x, y, bonus);
+    enemy.frozen = this.freezeTimer > 0;
+    this.enemies.push(enemy);
     this.spawnIndex++;
     this.spawnClock = this.spawnInterval;
   }
@@ -1796,6 +2260,8 @@ class Game {
 
     if (this.state === 'title') this.ui.drawTitle(ctx);
     else if (this.state === 'intro') this.ui.drawIntro(ctx);
+    else if (this.state === 'summary') this.ui.drawSummary(ctx);
+    else if (this.state === 'gameover' && this.stateTime > CONFIG.TIMING.gameOverDelay) this.ui.drawGameOver(ctx);
     else {
       this.renderField(ctx);
       this.ui.drawHud(ctx);
@@ -1820,6 +2286,7 @@ class Game {
     for (const t of this.allTanks()) t.draw(ctx, this.tick);
     for (const b of this.bullets) b.draw(ctx);
     this.map.drawForest(ctx);
+    if (this.powerUp) this.powerUp.draw(ctx, this.tick);   // pickups show above the forest
 
     for (const fx of this.effects) {
       if (fx.kind === 'score') {
