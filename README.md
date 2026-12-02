@@ -87,7 +87,9 @@ client/
   src/game.ts      buffer snapshot, interpolation, HUD
   src/input.ts     คีย์บอร์ด + ปุ่มสัมผัส
   src/audio.ts     เสียงสังเคราะห์ด้วย Web Audio
-  src/render/      ฉาก Three.js (โมเดลสร้างจากรูปทรงพื้นฐาน ไม่มีไฟล์ภาพ)
+  src/render/      ฉาก Three.js (assets.ts โหลดโมเดล, scene.ts วาดฉาก/ระเบิด)
+  public/models/   brickfront.glb (โมเดล 3D ที่ Blender สร้าง)
+tools/blender/     build_models.py (สคริปต์สร้างโมเดล) + brickfront.blend
 scripts/           bots.ts, fake-platform.ts
 docs/              GAME-SPEC.md, GAME-STARTER.md
 classic/           BRICKFRONT เวอร์ชันไฟล์เดียวแบบเดิม (Canvas 2D, เล่นคนเดียว)
@@ -112,6 +114,31 @@ server จำลองเกม 60 ครั้ง/วิ ส่ง snapshot 20 
 - **ความยาวแมตช์**: `MATCH.stages` (ค่าเริ่มต้นของห้อง), `MATCH.clearBonus`
 
 เพิ่มด่าน: ก๊อป entry ใน `STAGES` ตั้ง `name`, แก้ `map` (13 แถว × 13 ตัว: `.` ว่าง `B` อิฐ `S` เหล็ก `W` น้ำ `F` ป่า `I` น้ำแข็ง `[ ] ^ _` อิฐครึ่ง `{ }` เหล็กครึ่ง) และ `enemies` · beacon, กำแพง, จุดเกิดผู้เล่น 4 จุดและศัตรู 3 จุดวางให้อัตโนมัติ · `npm test` จะเช็คว่าแผนที่ถูกต้อง
+
+## โมเดล 3D (Blender)
+
+โมเดลทั้งหมดสร้างด้วยสคริปต์ Blender `tools/blender/build_models.py` แล้ว export เป็น `client/public/models/brickfront.glb` ไฟล์เดียว (ประมาณ 2 MB) เกมหาโมเดลจากชื่อ node:
+
+| ชื่อใน Blender | ในเกม |
+|---|---|
+| `Tank_player` / `basic` / `fast` / `power` / `armor` | รถถัง แต่ละคันมีส่วน `_paint` (เกมย้อมสี: ผู้เล่นตามสีที่นั่ง, ศัตรูตามแบบ, กะพริบแดง, แช่แข็ง, HP ของ Armor) และ `_body` (ตีนตะขาบ ลำกล้อง) |
+| `BrickCell` / `SteelCell` | อิฐ/เหล็ก 1 ช่องเล็ก (1/4 ของช่องใหญ่) เกมวางซ้ำทีละช่อง จึงยังแตกทีละส่วนได้ |
+| `Tree_A` `Tree_B` `Tree_C` `Bush` | ป่า (สุ่มต่อช่อง บังรถถังที่อยู่ข้างใต้) |
+| `Beacon` + `Beacon_crystal` / `Beacon_rubble` | beacon (คริสตัลหมุนได้ / ซากตอนถูกทำลาย) |
+| `Shell` | กระสุน |
+| `Ground` `Outer` `Border` `Props` | พื้นสนาม, เนินรอบสนาม, กำแพงหิน, ต้นไม้ หิน กระสอบทราย เครื่องกีดขวางรอบสนาม |
+
+สีอยู่ใน vertex colour (ไม่มีไฟล์ texture) · พื้นเป็นสีเทาแล้วเกมย้อมเป็นหญ้า หรือทรายในด่าน 3 และ 6 · ระเบิด ควัน โล่ และ power-up วาดด้วยโค้ดใน `scene.ts` / `models.ts`
+
+แก้โมเดล:
+
+```bash
+pip install bpy                                   # Python 3.11–3.13 (หรือใช้ Blender 4.2+ ก็ได้)
+python3 tools/blender/build_models.py -- --blend  # เขียน brickfront.glb + brickfront.blend
+blender -b -P tools/blender/build_models.py -- --blend   # แบบใช้โปรแกรม Blender
+```
+
+แก้ขนาด/สีรถถังที่ตาราง `TANKS` ในสคริปต์ สีอิฐที่ `BRICKS` ต้นไม้ที่ `tree_round` / `tree_pine` · จะเปิด `brickfront.blend` ดูใน Blender ก็ได้ แต่ถ้าแก้ในโปรแกรมแล้ว export เอง ให้ใช้ชื่อ node เดิม (Z ขึ้น, รถถังหันหน้า +Y) · ถ้าเปลี่ยนเฉพาะไฟล์ .blend แล้วรันสคริปต์อีกครั้ง งานที่แก้มือจะถูกเขียนทับ
 
 ## Deploy
 

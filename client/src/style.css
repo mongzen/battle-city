@@ -173,6 +173,12 @@ table.result .dot { display: inline-block; width: 12px; height: 12px; border-rad
 }
 @media (max-height: 500px) and (orientation: landscape) {
   .hud-top { top: 6px; bottom: auto; }
+  #hud-players { gap: 3px; }
+  .pcard { min-width: 0; padding: 2px 7px; font-size: 10px; border-left-width: 4px; display: flex; gap: 6px; align-items: baseline; }
+  .pcard .n { font-size: 11px; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pcard .s { font-size: 12px; }
+  .pcard .m { display: none; }
+  .chip { font-size: 11px; padding: 3px 8px; }
   #pad { width: 130px; height: 130px; }
   #fire { width: 92px; height: 92px; }
 }

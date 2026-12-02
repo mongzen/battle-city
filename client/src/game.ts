@@ -54,6 +54,7 @@ export class GameView {
     // Changes still buffered belong to the old map: drop them.
     for (const b of this.buf) b.snap.tc = [];
     this.world.setTerrain(decodeTerrain(msg.cells));
+    this.world.setStage(msg.si);
     this.world.setBeacon(false);
   }
 
@@ -115,9 +116,9 @@ export class GameView {
     });
     this.world.setTanks(tanks, Math.floor(this.renderTick));
     const nb = new Map(b.bl.map((x) => [x[0], x]));
-    this.world.setBullets(a.bl.map(([id, x, y, , team]) => {
+    this.world.setBullets(a.bl.map(([id, x, y, dir, team]) => {
       const n = nb.get(id);
-      return { id, x: n ? lerp(x, n[1]) : x, y: n ? lerp(y, n[2]) : y, team };
+      return { id, x: n ? lerp(x, n[1]) : x, y: n ? lerp(y, n[2]) : y, dir, team };
     }));
     this.world.setPowerUp(a.pu ? { id: a.pu[0], kind: a.pu[1], x: a.pu[2], y: a.pu[3], blink: a.pu[4] === 1 } : null);
     this.world.setBeacon(a.bd === 1);
