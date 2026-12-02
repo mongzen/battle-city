@@ -1,0 +1,34 @@
+{
+  "name": "brickfront-online",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "BRICKFRONT ONLINE: a 2-4 player co-op tank battle for the NAKALITE platform (Three.js client, authoritative Node server).",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,client \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "tsx watch server/index.ts --port 2567 --dev",
+    "dev:client": "vite --port 5173 --strictPort",
+    "build": "vite build",
+    "start": "tsx server/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"shared/**/*.test.ts\" \"server/**/*.test.ts\"",
+    "bots": "tsx scripts/bots.ts",
+    "fake-platform": "tsx scripts/fake-platform.ts"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "tsx": "^4.23.15",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "concurrently": "^10.1.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1"
+  }
+}

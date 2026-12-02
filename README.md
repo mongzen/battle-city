@@ -1,81 +1,118 @@
-# Brickfront
+# BRICKFRONT ONLINE
 
-An original tank battle game in one file. Open `index.html` in any modern browser. There is nothing to install or build.
+เกมรถถังเล่นร่วมกัน 2–4 คนบน browser (PC + มือถือ) ช่วยกันป้องกัน "beacon" จากรถถังศัตรูที่บุกมาจากด้านบน ทุกคนสู้ทีมเดียวกัน แต่จัดอันดับตอนจบตามคะแนนของแต่ละคน
 
-Vanilla JavaScript, Canvas 2D and the Web Audio API. Every sprite is drawn in code and every sound is synthesized, so there are no image or audio files.
+สร้างตาม NAKALITE game kit (`docs/GAME-STARTER.md`): Three.js + Vite + TypeScript ฝั่ง client, Node + `ws` แบบ server-authoritative, ห้อง/lobby/quick play/โค้ดห้อง/reconnect/บอท และเชื่อมแพลตฟอร์มผ่าน `PlatformAdapter`
+เนื้อหาเกม (ด่าน 6 ด่าน, ศัตรู 4 แบบ, power-up 6 แบบ) มาจาก BRICKFRONT เวอร์ชันไฟล์เดียว ซึ่งยังอยู่ที่ `classic/index.html` (เปิดใน browser ได้ตรงๆ เล่นคนเดียว)
 
-## Controls
+## เริ่มใช้งาน
 
-| Key | Action |
+ต้องมี Node 22 ขึ้นไป
+
+```bash
+npm install
+npm run dev        # server :2567 + Vite :5173  → เปิด http://localhost:5173
+```
+
+เปิด 2 แท็บ: แท็บแรกกด **Create Room** แล้วส่งโค้ด 4 ตัว (หรือ invite link) ให้แท็บที่สอง กด **Join with Code** หรือกด **Quick Play** ทั้งสองแท็บ
+มือถือใน Wi-Fi เดียวกันเปิด `http://<ip-เครื่อง>:5173` ได้เลย
+
+| คำสั่ง | ทำอะไร |
 |---|---|
-| Arrow keys / WASD | Move |
-| Space / J | Fire (hold to keep firing) |
-| P / Esc | Pause |
-| Enter | Start / restart |
-| M | Mute |
-| Left / Right on the title screen | Choose the starting stage |
+| `npm run dev` | dev server + client (hot reload) |
+| `npm run build` | build หน้าเว็บไปที่ `dist/` |
+| `npm start` | production: server ตัวเดียวเสิร์ฟ `dist/` และ WebSocket `/ws` บน `$PORT` |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm test` | test ของ rules engine + test ของ kit |
+| `npm run bots -- quick 3` | ส่งผู้เล่นทดสอบ 3 ตัวเข้าห้องผ่าน WebSocket จริง (หรือใส่โค้ดห้องแทน `quick`) |
+| `npm run fake-platform` | แพลตฟอร์มจำลองสำหรับทดสอบโหมด NAKALITE บนเครื่อง |
 
-## How the code is laid out
+## วิธีเล่น
 
-All the settings sit at the top of `index.html` in the `CONFIG` object. Below it come the classes:
+- เดิน: ลูกศร / WASD · ยิง: Space / J · ปิดเสียง: M · มือถือ: ปุ่มทิศทางซ้าย, ปุ่ม FIRE ขวา
+- แต่ละคนมี 3 ชีวิต และโล่ 3 วินาทีตอนเกิด · ยิงโดนเพื่อนจะทำให้เพื่อนชะงัก 1.5 วินาที ไม่ตาย
+- แมตช์ = 3 ด่าน (host เลือก 1–6 ได้) · จบเมื่อผ่านครบ, beacon ถูกทำลาย หรือทุกคนหมดชีวิต
+- คะแนน: Basic 100, Fast 200, Power 300, Armor 400, เก็บ power-up 500, ผ่านด่าน +1000 ทุกคนที่ยังสู้อยู่
+- รถถังกะพริบแดงจะดรอป power-up: Star (กระสุนแรงขึ้น 3 ระดับ, ระดับ 3 ทะลุเหล็ก), Helmet (โล่), Clock (แช่แข็งศัตรู), Shovel (กำแพง beacon เป็นเหล็ก), Tank (+1 ชีวิต), Grenade (ระเบิดศัตรูทั้งจอ)
+- ผู้เล่น 3–4 คน: ศัตรูต่อด่านเพิ่ม 25% ต่อคน และขึ้นจอพร้อมกันได้มากขึ้น
 
-| Class | Job |
-|---|---|
-| `Input` | Keyboard state. The last direction held wins. |
-| `GameAudio` | Synthesized sounds and the engine hum. To add a sound, add an entry to its `sounds` table. |
-| `GameMap` | The terrain on a 52x52 grid of 4px cells, so bricks break in quarter-tile pieces. Also handles tank/terrain and bullet/terrain collisions. |
-| `Bullet` | Moves in 2px sub-steps so fast bullets never skip a wall. |
-| `Tank`, `PlayerTank`, `EnemyTank` | Grid-aligned movement that snaps to 8px when turning, plus firing, shields and AI. Enemies come in four kinds, and some flash. |
-| `PowerUp` | A pickup lying on the field. |
-| `UI` | The 5x7 bitmap font, the side panel and the title, intro, pause, clear, score summary and game over screens. |
-| `Game` | The state machine, the fixed 60 FPS loop, bullet collisions and rendering. |
+## ระบบห้อง
 
-The map and audio classes are called `GameMap` and `GameAudio` so they don't hide the browser's built-in `Map` and `Audio`.
+- **Quick Play** หาห้อง public ที่ยังรออยู่ (เลือกห้องที่คนเยอะสุด) ไม่มีก็สร้างใหม่ · เริ่มเองเมื่อเต็ม หรือ 20 วิหลังมีคนครบ 2 แล้วเติมบอท
+- **Create Room** host ตั้งค่าที่นั่ง 2–4, จำนวนด่าน, ด่านแรก, public/private · กด Start ได้เมื่อทุกคน ready · Kick / Add Bot ได้ · host ออก → โอนให้คนที่อยู่นานสุด
+- **Join with Code** โค้ด 4 ตัว (ไม่มี I/O) · ลิงก์เชิญ `?room=ABCD`
+- หลุดกลางเกม: ที่นั่งเก็บไว้ 30 วิ บอทขับแทนระหว่างนั้น · เปิดแท็บใหม่/รีโหลดจะกลับเข้าที่เดิมอัตโนมัติ · เกิน 30 วิ บอทขับต่อจนจบ แต่คนนั้นถูกจัดอันดับท้าย
+- จบเกม: หน้าผลอันดับ + **Play again** (host) กลับไปห้องรอเดิม
 
-## Enemies and power-ups
+## เชื่อมแพลตฟอร์ม NAKALITE
 
-| Enemy | Points | What it does |
-|---|---|---|
-| Basic | 100 | Slow, ordinary gun |
-| Fast | 200 | Drives faster than you |
-| Power | 300 | Fires fast shells |
-| Armor | 400 | Takes 4 hits and changes colour after each one |
+ตั้ง `.env` (ดู `.env.example`):
 
-The 4th, 11th and 18th enemy of each stage flash red. Hit one and a power-up appears somewhere on the field. Picking up any power-up is worth 500 points.
+```
+PLATFORM=naka
+NAKA_API_URL=https://<platform>/api
+NAKA_SERVER_KEY=<key จาก Admin>   # อยู่บน server เท่านั้น
+```
 
-| Power-up | Effect |
-|---|---|
-| Star | One power level up: faster shells, then two shells at once, then shells that break steel |
-| Helmet | A shield for 10 seconds |
-| Clock | Freezes every enemy for 10 seconds |
-| Shovel | Turns the beacon's wall to steel for 18 seconds, then rebuilds it as brick |
-| Tank | One extra life |
-| Grenade | Destroys every enemy on the field (no points for those) |
+- client อ่าน `#token=` แล้วลบออกจาก address bar ทันที ส่งให้ server ผ่าน WebSocket
+- server ถาม platform ว่า token เป็นของใคร อยู่ session ไหน roster มีใครบ้าง · ห้อง = session · นั่งตามลำดับ roster
+- เริ่มเองเมื่อ roster ครบ หรือ 30 วิหลังคนแรกเข้า (บอทนั่งแทนคนที่ไม่มา) · 1 ห้อง = 1 แมตช์
+- จบแมตช์ส่งผล 1 ครั้ง ทุกคนใน roster ครั้งเดียว · ส่งไม่ได้จะเก็บใน `pending-results.json` แล้วลองใหม่ทุกนาที
+- ส่ง `ready` / `ended` / `leave` ให้หน้า platform ผ่าน `postMessage`
 
-## Screens and scoring
+ทดสอบบนเครื่อง: `npm run fake-platform` แล้วรัน server ด้วย `PLATFORM=naka NAKA_API_URL=http://localhost:4000/api NAKA_SERVER_KEY=dev npm run dev` แล้วเปิดลิงก์ที่ fake-platform พิมพ์ออกมา (หนึ่งแท็บต่อผู้เล่น)
 
-Title (Left/Right picks the starting stage), then a stage intro that lists the enemies coming, then play. When a stage is cleared, a score summary counts up your kills for each enemy kind. Press Enter to skip it. The game ends when the beacon is destroyed or you run out of tanks. A final screen then shows your score and says whether you set a new hi score. The hi score is saved in the browser's localStorage under `brickfront.hiScore`. To reset it, run `localStorage.removeItem('brickfront.hiScore')` in the browser console.
+รายละเอียดสำหรับทีม platform อยู่ที่ `docs/GAME-SPEC.md`
 
-## Tuning difficulty
+## โครงสร้าง
 
-Everything below lives in `CONFIG`:
+```
+shared/            ใช้ทั้ง server และ client (ไม่มี three / DOM / node)
+  constants.ts     ตัวเลขปรับเกมทั้งหมด + ด่าน
+  protocol.ts      type ของทุกข้อความ
+  rules.ts         rules engine: Terrain, Match (สุ่มผ่าน rng ที่ส่งเข้ามา)
+  encode.ts        แปลง Match เป็น snapshot ขนาดเล็ก
+  rules.test.ts
+server/
+  index.ts         http (เสิร์ฟ dist) + WebSocket + loop 60Hz แบบ fixed-step
+  rooms.ts         RoomManager: quick match, โค้ดห้อง, join/resume, จำกัดห้องต่อ IP
+  room.ts          Room: lobby → playing → ended, host, ready, reconnect, ส่งผล
+  bot.ts           บอทขับรถถังผู้เล่น (เติมที่ว่าง / แทนคนหลุด)
+  platform/        PlatformAdapter: local.ts, naka.ts, naka-platform.ts (จาก kit)
+client/
+  index.html
+  src/main.ts      boot + ต่อทุกส่วนเข้าด้วยกัน
+  src/net.ts       WebSocket + reconnect + ping
+  src/lobby.ts     เมนู / สร้างห้อง / ห้องรอ / ผลอันดับ
+  src/game.ts      buffer snapshot, interpolation, HUD
+  src/input.ts     คีย์บอร์ด + ปุ่มสัมผัส
+  src/audio.ts     เสียงสังเคราะห์ด้วย Web Audio
+  src/render/      ฉาก Three.js (โมเดลสร้างจากรูปทรงพื้นฐาน ไม่มีไฟล์ภาพ)
+scripts/           bots.ts, fake-platform.ts
+docs/              GAME-SPEC.md, GAME-STARTER.md
+classic/           BRICKFRONT เวอร์ชันไฟล์เดียวแบบเดิม (Canvas 2D, เล่นคนเดียว)
+```
 
-- **Enemy pressure:** `ENEMY.maxOnScreen` sets how many enemies can be on the field at once. `ENEMY.spawnInterval` and `ENEMY.intervalStepPerStage` set how quickly they arrive, and `ENEMY.minSpawnInterval` is the fastest they can ever arrive.
-- **Enemy mix:** each stage's `enemies` roster decides how many of each kind it sends. Swap basics for armor tanks to make a stage harder.
-- **Enemy strength:** in `ENEMY_TYPES.<kind>`, `speed` and `bulletSpeed` are in pixels per second, `hp` is the number of hits to kill, and `score` is the points awarded. `hpColors` gives a tank a different colour for each hit point it has left.
-- **Power-ups:** `BONUS.flashingAt` lists which enemies flash (more numbers means more power-ups). In `POWERUPS`, `weights` sets how often each one turns up (0 turns it off), and `helmetTime`, `clockTime` and `shovelTime` set how long each lasts.
-- **Enemy behaviour:** lower `AI.fireMin` and `AI.fireMax` to make enemies shoot more often. Raise `AI.baseBias` to send them at the beacon more, or `AI.playerBias` to make them hunt you. `AI.downBias` is how strongly they drift down the screen.
-- **Player:** `PLAYER.lives`, `PLAYER.speed` and `PLAYER.shieldTime`. `PLAYER.levels` sets bullet speed, bullets at once and steel-breaking for each star level.
-- **Other:** `ICE_SLIDE` is how far tanks slide on ice. `EXTRA_LIFE_EVERY` is the score needed for each bonus life. `TIMING` sets how long each screen stays up. `AUDIO.engine: false` turns off the engine hum.
+กฎ: logic เกมอยู่ `shared/` · server ตัดสินทุกอย่าง · client ส่งแค่ input (`{t:'in', d, f}`) และวาดผล
 
-## Adding a stage
+## Netcode
 
-1. Copy one of the entries in `CONFIG.STAGES` and give it a new `name`.
-2. Edit the `map`. It is 13 strings of 13 characters, and each character is one 16x16 tile:
-   `.` empty, `B` brick, `S` steel, `W` water, `F` forest, `I` ice,
-   `[` `]` `^` `_` left, right, top and bottom half brick, `{` `}` left and right half steel.
-3. Set `enemies`, for example `{ basic: 10, fast: 4, power: 3, armor: 3 }`. The counts should add up to 20, but any total works. The kinds are `basic`, `fast`, `power` and `armor`.
+server จำลองเกม 60 ครั้ง/วิ ส่ง snapshot 20 ครั้ง/วิ · client วาดย้อนหลัง ~90ms แล้ว interpolate ให้ลื่น · อิฐที่แตก/เสียง/ระเบิด เล่นตามเวลาของ snapshot · ข้อความเกิน 40/วิ ถูกตัด, payload สูงสุด 4KB, สุ่มทุกอย่างด้วย `crypto`
 
-The game places the beacon, its brick wall, the player spawn (column 4, bottom row) and the three enemy spawns (columns 0, 6 and 12, top row) for you. Anything you write on those tiles is replaced. A map with the wrong size or an unknown character still loads, with a warning in the browser console.
+## ปรับความยาก / เพิ่มด่าน
 
-After the last stage the game loops back to stage 1, and each new round spawns enemies a little faster.
+ทุกอย่างอยู่ใน `shared/constants.ts`:
+
+- **จำนวนศัตรู**: `enemies` ของแต่ละด่าน, `ENEMY.extraPerPlayer`, `ENEMY.maxOnScreenBase`
+- **ความเร็วการบุก**: `ENEMY.spawnInterval`, `intervalStepPerStage`, `minSpawnInterval`
+- **ความแรงศัตรู**: `ENEMY_TYPES.<kind>` (`speed`, `bulletSpeed`, `hp`, `score`)
+- **AI**: `AI.fireMin/fireMax` (ยิงถี่), `AI.baseBias` (พุ่งหา beacon), `AI.playerBias` (ไล่ผู้เล่น)
+- **ผู้เล่น**: `PLAYER.lives`, `speed`, `shieldTime`, `levels`, `MATCH.friendlyStun`
+- **power-up**: `BONUS.flashingAt`, `POWERUPS.weights`, `helmetTime`, `clockTime`, `shovelTime`
+- **ความยาวแมตช์**: `MATCH.stages` (ค่าเริ่มต้นของห้อง), `MATCH.clearBonus`
+
+เพิ่มด่าน: ก๊อป entry ใน `STAGES` ตั้ง `name`, แก้ `map` (13 แถว × 13 ตัว: `.` ว่าง `B` อิฐ `S` เหล็ก `W` น้ำ `F` ป่า `I` น้ำแข็ง `[ ] ^ _` อิฐครึ่ง `{ }` เหล็กครึ่ง) และ `enemies` · beacon, กำแพง, จุดเกิดผู้เล่น 4 จุดและศัตรู 3 จุดวางให้อัตโนมัติ · `npm test` จะเช็คว่าแผนที่ถูกต้อง
+
+## Deploy
+
+Render / Railway / Fly, region Singapore · Build: `npm install && npm run build` · Start: `npm start` (ฟัง `$PORT`) · ต้องเป็นโฮสต์ที่ค้าง WebSocket ได้ ไม่ใช่ serverless

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d19" />
+    <title>BRICKFRONT ONLINE</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+
+    <!-- In-game HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div id="hud-stage" class="chip"></div>
+        <div id="hud-enemies" class="chip"></div>
+        <div id="hud-freeze" class="chip freeze hidden">❄ FROZEN</div>
+        <div id="hud-ping" class="chip dim"></div>
+      </div>
+      <div id="hud-players"></div>
+      <div class="hud-tools">
+        <button id="btn-emote" class="icon" title="Emote">😀</button>
+        <button id="btn-mute" class="icon" title="Sound (M)">🔊</button>
+        <button id="btn-quit" class="icon" title="Leave">✕</button>
+      </div>
+      <div id="emote-bar" class="hidden"></div>
+      <div id="banner" class="hidden"></div>
+      <div id="spectate" class="hidden">Out of tanks. Cheer your team on!</div>
+    </div>
+
+    <!-- Touch controls -->
+    <div id="touch" class="hidden">
+      <div id="pad"><span class="arrow up">▲</span><span class="arrow right">▶</span><span class="arrow down">▼</span><span class="arrow left">◀</span></div>
+      <div id="fire">FIRE</div>
+    </div>
+
+    <!-- Screens (one shown at a time) -->
+    <section id="screen-menu" class="screen hidden">
+      <div class="card">
+        <h1 class="logo">BRICK<span>FRONT</span><small>ONLINE</small></h1>
+        <p class="tagline">2–4 tanks. One beacon. Hold the line together.</p>
+        <label class="field"><span>Your name</span><input id="in-name" maxlength="14" autocomplete="nickname" placeholder="Guest" /></label>
+        <div class="field"><span>Tank colour</span><div id="swatches" class="swatches"></div></div>
+        <div id="invite-note" class="note hidden"></div>
+        <div class="buttons">
+          <button id="btn-quick" class="primary">Quick Play</button>
+          <button id="btn-create">Create Room</button>
+        </div>
+        <div class="join-row">
+          <input id="in-code" maxlength="4" placeholder="CODE" autocapitalize="characters" autocomplete="off" />
+          <button id="btn-join">Join with Code</button>
+        </div>
+        <details class="help">
+          <summary>How to play</summary>
+          <p><b>Move</b> arrows or WASD · <b>Fire</b> Space or J · <b>Mute</b> M. On a phone, use the pad and the FIRE button.</p>
+          <p>Enemy tanks pour in from the top. Destroy them before they break the beacon at the bottom. Flashing tanks drop power-ups: ★ faster and stronger shells, helmet shield, clock freeze, shovel steel wall, extra tank, grenade.</p>
+          <p>You share the fight, but the best score wins the match. Hitting a teammate only stuns them.</p>
+        </details>
+      </div>
+    </section>
+
+    <section id="screen-create" class="screen hidden">
+      <div class="card">
+        <h2>Create Room</h2>
+        <div id="create-opts"></div>
+        <div class="buttons">
+          <button id="btn-create-go" class="primary">Create</button>
+          <button id="btn-create-back">Back</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="screen-room" class="screen hidden">
+      <div class="card wide">
+        <div class="room-head">
+          <div>
+            <div class="dim">Room code</div>
+            <div id="room-code" class="code"></div>
+          </div>
+          <div class="buttons tight">
+            <button id="btn-copy-code">Copy code</button>
+            <button id="btn-copy-link">Copy invite link</button>
+          </div>
+        </div>
+        <div id="room-countdown" class="note hidden"></div>
+        <ul id="room-seats" class="seats"></ul>
+        <div id="room-opts"></div>
+        <div class="field"><span>Your colour</span><div id="room-swatches" class="swatches"></div></div>
+        <div class="buttons">
+          <button id="btn-ready" class="primary">Ready</button>
+          <button id="btn-start" class="primary hidden">Start</button>
+          <button id="btn-addbot" class="hidden">Add Bot</button>
+          <button id="btn-leave">Leave</button>
+        </div>
+        <div id="room-emotes" class="emotes"></div>
+      </div>
+    </section>
+
+    <section id="screen-wait" class="screen hidden">
+      <div class="card">
+        <h1 class="logo">BRICK<span>FRONT</span><small>ONLINE</small></h1>
+        <p id="wait-text">Connecting…</p>
+        <ul id="wait-seats" class="seats"></ul>
+        <div class="buttons"><button id="btn-wait-back" class="hidden">Back</button></div>
+      </div>
+    </section>
+
+    <section id="screen-result" class="screen hidden">
+      <div class="card wide">
+        <h2 id="result-title"></h2>
+        <p id="result-sub" class="dim"></p>
+        <table class="result">
+          <thead><tr><th>#</th><th>Player</th><th>Score</th><th class="hide-sm">Kills</th></tr></thead>
+          <tbody id="result-rows"></tbody>
+        </table>
+        <div class="buttons">
+          <button id="btn-rematch" class="primary hidden">Play again</button>
+          <button id="btn-result-back">Back to menu</button>
+        </div>
+        <p id="result-note" class="dim small"></p>
+      </div>
+    </section>
+
+    <div id="toast" class="hidden"></div>
+    <div id="netbar" class="hidden">Reconnecting…</div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
