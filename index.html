@@ -1,0 +1,1842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brickfront</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c14; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="screen" tabindex="0"></canvas>
+<script>
+'use strict';
+
+/* =====================================================================
+ *  BRICKFRONT: a single-file tank battle game.
+ *  Vanilla JS + Canvas 2D + Web Audio. Every sprite is drawn in code.
+ *
+ *  Layout of this file:
+ *    1. CONFIG          tunable numbers and all stage maps (edit here)
+ *    2. Helpers         small math / colour utilities
+ *    3. Art             pixel-art definitions and the sprite cache
+ *    4. Input           keyboard state
+ *    5. GameAudio       synthesized sound effects   (the "Audio" class)
+ *    6. GameMap         terrain grid and collisions  (the "Map" class)
+ *    7. Bullet
+ *    8. Tank, PlayerTank, EnemyTank
+ *    9. UI              bitmap font, side panel, screens
+ *   10. Game            state machine, fixed-step loop, rendering
+ *
+ *  GameMap and GameAudio are named that way so they don't hide the
+ *  browser's built-in Map and Audio objects.
+ * ===================================================================== */
+
+
+/* =====================================================================
+ *  1. CONFIG
+ * ===================================================================== */
+const CONFIG = {
+  GAME_NAME: 'BRICKFRONT',
+
+  // Logical resolution. The canvas is scaled up to fit the window with
+  // image smoothing turned off, so every pixel stays crisp.
+  VIEW_W: 272,
+  VIEW_H: 240,
+  FIELD_X: 16,          // where the 208x208 playfield sits inside the view
+  FIELD_Y: 16,
+
+  TILE: 16,             // one big tile (a stage-map character) = 16x16 px
+  GRID: 13,             // the field is 13x13 big tiles = 26x26 small 8px tiles
+  CELL: 4,              // terrain resolution: 4px, a quarter of a small tile
+
+  STEP: 1 / 60,         // fixed simulation step (60 updates per second)
+
+  PLAYER: {
+    lives: 3,
+    speed: 46,          // px per second
+    shieldTime: 3,      // spawn protection, seconds
+    spawnTime: 0.9,     // length of the spawn sparkle
+    respawnDelay: 1.0,  // pause after losing a life
+    fireCooldown: 0.12, // minimum time between shots while holding fire
+    color: '#38c9a0',
+    // Power levels 0..3, gained from star pickups.
+    levels: [
+      { bulletSpeed: 150, maxBullets: 1, breaksSteel: false }, // 0: start
+      { bulletSpeed: 240, maxBullets: 1, breaksSteel: false }, // 1: faster bullet
+      { bulletSpeed: 240, maxBullets: 2, breaksSteel: false }, // 2: two bullets at once
+      { bulletSpeed: 240, maxBullets: 2, breaksSteel: true  }, // 3: breaks steel
+    ],
+  },
+
+  ENEMY: {
+    perStage: 20,             // used when a stage doesn't list its own roster
+    maxOnScreen: 4,
+    spawnTime: 0.9,           // length of the spawn sparkle
+    firstSpawnDelay: 0.3,
+    spawnInterval: 2.6,       // seconds between spawns on stage 1
+    intervalStepPerStage: 0.15, // each later stage spawns this much faster...
+    minSpawnInterval: 1.0,    // ...but never faster than this
+    spawnColumns: [6, 12, 0], // big-tile columns on the top row, used in rotation
+  },
+
+  // Enemy kinds. hp = hits needed, score = points for the kill.
+  ENEMY_TYPES: {
+    basic: { speed: 30, bulletSpeed: 120, hp: 1, score: 100, color: '#8b97b0', shape: 'basic' },
+  },
+
+  // Enemy AI. Biases are chances (0..1) used whenever an enemy picks a new
+  // direction; whatever is left over is a fully random direction.
+  AI: {
+    turnMin: 0.8, turnMax: 2.6,   // seconds between voluntary turns
+    fireMin: 0.5, fireMax: 1.6,   // seconds between shots
+    stuckTurn: 0.12,              // seconds blocked before turning away
+    downBias: 0.45,               // head down the screen
+    baseBias: 0.20,               // head for the beacon
+    playerBias: 0.10,             // head for the player
+  },
+
+  ICE_SLIDE: 0.2,       // seconds a tank keeps sliding on ice after you let go
+  BULLET_SIZE: 4,       // bullet hitbox, px
+
+  SCORE_POPUP_TIME: 0.8,
+  EXTRA_LIFE_EVERY: 20000,
+  DEFAULT_HI_SCORE: 10000,
+  STORAGE_KEY: 'brickfront.hiScore',
+
+  TIMING: {
+    intro: 1.8,         // "STAGE n" card
+    clearDelay: 2.0,    // pause after the last enemy dies
+    clearScreen: 2.2,   // "STAGE CLEAR" card
+    gameOverDelay: 1.6, // pause after the beacon falls / last life is lost
+  },
+
+  AUDIO: { volume: 0.35 },
+
+  // Fixed positions in big-tile coordinates [column, row].
+  PLAYER_SPAWN: [4, 12],
+  BASE_POS: [6, 12],
+
+  COLORS: {
+    frame: '#232740',
+    field: '#07080f',
+    text: '#f2efe6',
+    dim: '#7c84a8',
+    accent: '#ff7a3d',
+    danger: '#ff4d5e',
+    panelInk: '#b9bfd8',   // icons and text on the side panel
+  },
+
+  /* ---------------------------------------------------------------
+   *  STAGES
+   *  Each map is 13 strings of 13 characters, one character per big tile.
+   *    .  empty      B  brick      S  steel
+   *    W  water      F  forest     I  ice
+   *  Half tiles:
+   *    [  brick, left half      ]  brick, right half
+   *    ^  brick, top half       _  brick, bottom half
+   *    {  steel, left half      }  steel, right half
+   *  The beacon, its brick walls, the player spawn and the three enemy
+   *  spawns are placed automatically, so whatever you write there is
+   *  replaced (keep those tiles '.' to make the map read clearly).
+   *  enemies: how many of each kind this stage sends (20 in total).
+   * --------------------------------------------------------------- */
+  STAGES: [
+    {
+      name: 'FIRST LIGHT',
+      enemies: { basic: 20 },
+      map: [
+        '.............',
+        '.BB..BBB..BB.',
+        '.BB..B.B..BB.',
+        '.....B.B.....',
+        'FF.........FF',
+        'FF..SS.SS..FF',
+        '..B.......B..',
+        '..B..BBB..B..',
+        '.....B.B.....',
+        '.BBB.....BBB.',
+        '.B.........B.',
+        '.B.........B.',
+        '.............',
+      ],
+    },
+    {
+      name: 'RIVER CROSSING',
+      enemies: { basic: 20 },
+      map: [
+        '.............',
+        '.B.B.BSB.B.B.',
+        '.B.B.B.B.B.B.',
+        '.............',
+        'WWW.WWWWW.WWW',
+        'WWW.WWWWW.WWW',
+        '....F...F....',
+        'SB.BB...BB.BS',
+        '...B.....B...',
+        '.FF..B_B..FF.',
+        '.FF.......FF.',
+        '..B.......B..',
+        '..B.......B..',
+      ],
+    },
+    {
+      name: 'FROSTBITE',
+      enemies: { basic: 20 },
+      map: [
+        '.............',
+        '.SBBIIIIIBBS.',
+        '..BIIIIIIIB..',
+        '...IISSSII...',
+        '.B.II...II.B.',
+        '.B.IIBBBII.B.',
+        '...IIIIIII...',
+        'BB.IIFFFII.BB',
+        '...IIFFFII...',
+        '.S.IIIIIII.S.',
+        '.BB.......BB.',
+        '...B.....B...',
+        '...B.....B...',
+      ],
+    },
+    {
+      name: 'IRONWORKS',
+      enemies: { basic: 20 },
+      map: [
+        '.............',
+        '.SS.BBBBB.SS.',
+        '.S...B.B...S.',
+        '...B.....B...',
+        'BB.BSS.SSB.BB',
+        '...B.....B...',
+        '.F.B.WWW.B.F.',
+        '.F.........F.',
+        'SS.BBB.BBB.SS',
+        '....B...B....',
+        '.BB.B.}.B.BB.',
+        '.B.........B.',
+        '.............',
+      ],
+    },
+    {
+      name: 'CANOPY',
+      enemies: { basic: 20 },
+      map: [
+        '.............',
+        'FFFF.FFF.FFFF',
+        'FBBF.F.F.FBBF',
+        'FFFF..B..FFFF',
+        '..B..SSS..B..',
+        'FFF.......FFF',
+        'FWW.BB.BB.WWF',
+        'FWW.......WWF',
+        '...FFFFFFF...',
+        '.B.FBB.BBF.B.',
+        '.B.FFF.FFF.B.',
+        '.............',
+        'FF.........FF',
+      ],
+    },
+    {
+      name: 'LAST STAND',
+      enemies: { basic: 20 },
+      map: [
+        '.............',
+        '.B.S.B.B.S.B.',
+        '.B.S.B.B.S.B.',
+        '.B...B.B...B.',
+        '...WW...WW...',
+        'SB.WW.F.WW.BS',
+        '...BB.F.BB...',
+        '.I..IIFII..I.',
+        '.IBB.....BBI.',
+        '...S.^^^.S...',
+        '.B.........B.',
+        '.BBS.....SBB.',
+        '.............',
+      ],
+    },
+  ],
+};
+
+
+/* =====================================================================
+ *  2. Helpers
+ * ===================================================================== */
+const DIRS = { up: [0, -1], right: [1, 0], down: [0, 1], left: [-1, 0] };
+const DIR_LIST = ['up', 'right', 'down', 'left'];
+const isHorizontal = d => d === 'left' || d === 'right';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[(Math.random() * arr.length) | 0];
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+/** Axis-aligned rectangle overlap test (right/bottom edges exclusive). */
+function overlap(ax, ay, aw, ah, bx, by, bw, bh) {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+/** Lighten (amt > 0) or darken (amt < 0) a #rrggbb colour. */
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  if (amt >= 0) { r += (255 - r) * amt; g += (255 - g) * amt; b += (255 - b) * amt; }
+  else { r *= 1 + amt; g *= 1 + amt; b *= 1 + amt; }
+  return `rgb(${r | 0},${g | 0},${b | 0})`;
+}
+
+function makeCanvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  return [c, ctx];
+}
+
+
+/* =====================================================================
+ *  3. Art: pixel-art definitions, drawn facing up.
+ *  Tank letters: T tread, H highlight, B body, D shadow, L light accent,
+ *  G gun barrel, '.' transparent. Colours come from one base colour.
+ * ===================================================================== */
+const TANK_SHAPES = {
+  player: [
+    '................',
+    '.......GG.......',
+    '.......GG.......',
+    '.TTT...GG...TTT.',
+    '.TTTHHHGGHHDTTT.',
+    '.TTTHBBGGBBDTTT.',
+    '.TTTHBLLLLBDTTT.',
+    '.TTTHBLHHDBDTTT.',
+    '.TTTHBLHHDBDTTT.',
+    '.TTTHBLDDDBDTTT.',
+    '.TTTHBBBBBBDTTT.',
+    '.TTTHBBBBBBDTTT.',
+    '.TTTHDDDDDDDTTT.',
+    '.TTT........TTT.',
+    '.TTT........TTT.',
+    '................',
+  ],
+  basic: [
+    '................',
+    '................',
+    '.......GG.......',
+    '.TTT...GG...TTT.',
+    '.TTTDHHGGHHDTTT.',
+    '.TTTHBBGGBBDTTT.',
+    '.TTTHBHGGHBDTTT.',
+    '.TTTHBHLLDBDTTT.',
+    '.TTTHBHLLDBDTTT.',
+    '.TTTHBDDDDBDTTT.',
+    '.TTTHBBBBBBDTTT.',
+    '.TTTHBHBBHBDTTT.',
+    '.TTTDDDDDDDDTTT.',
+    '.TTT........TTT.',
+    '.TTT........TTT.',
+    '................',
+  ],
+  fast: [
+    '................',
+    '.......GG.......',
+    '.TTT...GG...TTT.',
+    '.TTT...GG...TTT.',
+    '.TTT.HHGGHD.TTT.',
+    '.TTT.HBGGBD.TTT.',
+    '.TTTHHBLLBDDTTT.',
+    '.TTTHBLHHDBDTTT.',
+    '.TTTHBLDDDBDTTT.',
+    '.TTTHHBBBBDDTTT.',
+    '.TTT.HBBBBD.TTT.',
+    '.TTT.HBHHBD.TTT.',
+    '.TTT.DDDDDD.TTT.',
+    '.TTT........TTT.',
+    '................',
+    '................',
+  ],
+  power: [
+    '................',
+    '......GGGG......',
+    '......GDDG......',
+    '.TTT...GG...TTT.',
+    '.TTTHHHGGHHDTTT.',
+    '.TTTHBBGGBBDTTT.',
+    '.TTTHBLLLLDDTTT.',
+    '.TTTHLHHHHDDTTT.',
+    '.TTTHLHBBDDDTTT.',
+    '.TTTHBDDDDDDTTT.',
+    '.TTTHBBBBBBDTTT.',
+    '.TTTHHBBBBHDTTT.',
+    '.TTTDDDDDDDDTTT.',
+    '.TTT........TTT.',
+    '.TTT........TTT.',
+    '................',
+  ],
+  armor: [
+    '................',
+    '.......GG.......',
+    'TTTT...GG...TTTT',
+    'TTTTHHHGGHHDTTTT',
+    'TTTTHBBGGBBDTTTT',
+    'TTTTHBLLLLBDTTTT',
+    'TTTTHLHHHHDDTTTT',
+    'TTTTHLHBBDDDTTTT',
+    'TTTTHLHBBDDDTTTT',
+    'TTTTHBDDDDDDTTTT',
+    'TTTTHBHBBHBDTTTT',
+    'TTTTHBBBBBBDTTTT',
+    'TTTTHDHDHDHDTTTT',
+    'TTTTDDDDDDDDTTTT',
+    'TTTT........TTTT',
+    '................',
+  ],
+};
+
+// The beacon the player defends. K outline, Y gold, W white, O amber, S stone.
+const BEACON = {
+  intact: [
+    '................',
+    '.......KK.......',
+    '......KYYK......',
+    '.....KYWYOK.....',
+    '....KYWYYOOK....',
+    '...KYWYYYOOOK...',
+    '...KYYYYOOOOK...',
+    '....KYYOOOOK....',
+    '.....KYOOOK.....',
+    '......KOOK......',
+    '.......KK.......',
+    '....KKKKKKKK....',
+    '...KSSSSSSSSK...',
+    '..KSSSSSSSSSSK..',
+    '..KKKKKKKKKKKK..',
+    '................',
+  ],
+  broken: [
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '................',
+    '......K..K......',
+    '....K.YK.OK.....',
+    '...KYOKKKOYK....',
+    '...KSSSSSSSSK...',
+    '..KSSSSSSSSSSK..',
+    '..KKKKKKKKKKKK..',
+    '................',
+  ],
+  colors: { K: '#1a1420', Y: '#ffd166', W: '#fffbe8', O: '#ff9f43', S: '#7d7f93' },
+};
+
+// 8x8 terrain textures. A 4x4 terrain cell shows one quarter of a texture,
+// picked by its position, so damaged walls keep a continuous pattern.
+const TEXTURES = {
+  forest: {
+    rows: [
+      '.aab.aa.',
+      'abbcbabb',
+      'abccbbca',
+      '.abbaab.',
+      'aab.aabb',
+      'bbcbabcc',
+      'abbcabbc',
+      '.aa.baa.',
+    ],
+    colors: { a: '#1d5428', b: '#2f8a3a', c: '#86d45e' },
+  },
+  ice: {
+    rows: [
+      'wiiiiiis',
+      'iwiiiiis',
+      'iiwiiiis',
+      'iiiwiiis',
+      'iiiiwiis',
+      'iiiiiwis',
+      'iiiiiiws',
+      'ssssssss',
+    ],
+    colors: { i: '#bcd7e6', w: '#f4fbff', s: '#8fb1c4' },
+  },
+};
+
+// Small HUD icons (7x7).
+const ICONS = {
+  enemy: [
+    '...x...',
+    'xx.x.xx',
+    'xxxxxxx',
+    'xxx.xxx',
+    'xxxxxxx',
+    'xx...xx',
+    '.......',
+  ],
+  flag: [
+    'x......',
+    'xrrrr..',
+    'xrrrrrr',
+    'xrrrr..',
+    'x......',
+    'x......',
+    'xxx....',
+  ],
+};
+
+// 5x7 bitmap font; each number is one row, bit 4 = leftmost pixel.
+const FONT = {
+  A: [14, 17, 17, 17, 31, 17, 17], B: [30, 17, 17, 30, 17, 17, 30], C: [14, 17, 16, 16, 16, 17, 14],
+  D: [28, 18, 17, 17, 17, 18, 28], E: [31, 16, 16, 30, 16, 16, 31], F: [31, 16, 16, 30, 16, 16, 16],
+  G: [14, 17, 16, 23, 17, 17, 15], H: [17, 17, 17, 31, 17, 17, 17], I: [14, 4, 4, 4, 4, 4, 14],
+  J: [7, 2, 2, 2, 2, 18, 12], K: [17, 18, 20, 24, 20, 18, 17], L: [16, 16, 16, 16, 16, 16, 31],
+  M: [17, 27, 21, 21, 17, 17, 17], N: [17, 17, 25, 21, 19, 17, 17], O: [14, 17, 17, 17, 17, 17, 14],
+  P: [30, 17, 17, 30, 16, 16, 16], Q: [14, 17, 17, 17, 21, 18, 13], R: [30, 17, 17, 30, 20, 18, 17],
+  S: [15, 16, 16, 14, 1, 1, 30], T: [31, 4, 4, 4, 4, 4, 4], U: [17, 17, 17, 17, 17, 17, 14],
+  V: [17, 17, 17, 17, 17, 10, 4], W: [17, 17, 17, 21, 21, 21, 10], X: [17, 17, 10, 4, 10, 17, 17],
+  Y: [17, 17, 17, 10, 4, 4, 4], Z: [31, 1, 2, 4, 8, 16, 31],
+  0: [14, 17, 19, 21, 25, 17, 14], 1: [4, 12, 4, 4, 4, 4, 14], 2: [14, 17, 1, 2, 4, 8, 31],
+  3: [31, 2, 4, 2, 1, 17, 14], 4: [2, 6, 10, 18, 31, 2, 2], 5: [31, 16, 30, 1, 1, 17, 14],
+  6: [6, 8, 16, 30, 17, 17, 14], 7: [31, 1, 2, 4, 8, 8, 8], 8: [14, 17, 17, 14, 17, 17, 14],
+  9: [14, 17, 17, 15, 1, 2, 12],
+  ' ': [0, 0, 0, 0, 0, 0, 0], '-': [0, 0, 0, 31, 0, 0, 0], '.': [0, 0, 0, 0, 0, 12, 12],
+  ':': [0, 12, 12, 0, 12, 12, 0], '!': [4, 4, 4, 4, 4, 0, 4], '?': [14, 17, 1, 2, 4, 0, 4],
+  '/': [0, 1, 2, 4, 8, 16, 0], ',': [0, 0, 0, 0, 12, 4, 8], "'": [12, 4, 8, 0, 0, 0, 0],
+  '+': [0, 4, 4, 31, 4, 4, 0], '=': [0, 0, 31, 0, 31, 0, 0], '(': [2, 4, 8, 8, 8, 4, 2],
+  ')': [8, 4, 2, 2, 2, 4, 8], '<': [2, 4, 8, 16, 8, 4, 2], '>': [8, 4, 2, 1, 2, 4, 8],
+};
+
+/** Builds and caches every sprite canvas so drawing is a single drawImage. */
+const Sprites = {
+  cache: new Map(),
+
+  /** Paints a 2D array of colours (null = transparent) onto a new canvas. */
+  fromGrid(grid) {
+    const [c, ctx] = makeCanvas(grid[0].length, grid.length);
+    grid.forEach((row, y) => row.forEach((col, x) => {
+      if (col) { ctx.fillStyle = col; ctx.fillRect(x, y, 1, 1); }
+    }));
+    return c;
+  },
+
+  fromRows(rows, colors) {
+    return this.fromGrid(rows.map(r => [...r].map(ch => colors[ch] || null)));
+  },
+
+  /** Rotates a square grid 90 degrees clockwise, `times` times. */
+  rotate(grid, times) {
+    let g = grid;
+    for (let t = 0; t < times; t++) {
+      const n = g.length;
+      g = g.map((_, r) => g.map((__, c) => g[n - 1 - c][r]));
+    }
+    return g;
+  },
+
+  tankPalette(base) {
+    return {
+      H: shade(base, 0.45), B: shade(base, 0), D: shade(base, -0.45), L: shade(base, 0.75),
+      G: shade(base, 0.6), T1: shade(base, -0.75), T2: shade(base, -0.35),
+    };
+  },
+
+  /** A tank sprite for a shape, base colour, direction and tread frame (0/1). */
+  tank(shape, color, dir, frame) {
+    const key = `tank|${shape}|${color}|${dir}|${frame}`;
+    let c = this.cache.get(key);
+    if (!c) {
+      const pal = this.tankPalette(color);
+      const grid = TANK_SHAPES[shape].map((row, r) => [...row].map(ch => {
+        if (ch === '.') return null;
+        if (ch === 'T') return ((r + frame * 2) & 2) ? pal.T1 : pal.T2; // moving stripes
+        return pal[ch];
+      }));
+      c = this.fromGrid(this.rotate(grid, DIR_LIST.indexOf(dir)));
+      this.cache.set(key, c);
+    }
+    return c;
+  },
+
+  beacon(broken) {
+    const key = broken ? 'beacon|broken' : 'beacon|intact';
+    if (!this.cache.has(key)) {
+      this.cache.set(key, this.fromRows(broken ? BEACON.broken : BEACON.intact, BEACON.colors));
+    }
+    return this.cache.get(key);
+  },
+
+  icon(name, colors) {
+    const key = `icon|${name}|${JSON.stringify(colors)}`;
+    if (!this.cache.has(key)) this.cache.set(key, this.fromRows(ICONS[name], colors));
+    return this.cache.get(key);
+  },
+
+  /** 8x8 terrain textures; water has two animation frames. */
+  texture(name) {
+    const key = 'tex|' + name;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const [c, ctx] = makeCanvas(8, 8);
+    const px = (x, y, col) => { ctx.fillStyle = col; ctx.fillRect(x, y, 1, 1); };
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        if (name === 'brick') {
+          const r = y % 4;
+          const mortarCol = y < 4 ? 7 : 3;
+          if (r === 3 || x === mortarCol) px(x, y, '#5a2414');
+          else if (r === 0) px(x, y, '#e8875a');
+          else if (r === 2) px(x, y, '#a8461f');
+          else px(x, y, '#c95f33');
+        } else if (name === 'steel') {
+          let col = '#a3b0bc';
+          if (x === 0 || y === 0) col = '#eef3f7';
+          else if (x === 7 || y === 7) col = '#4e5a66';
+          else if (x >= 2 && x <= 5 && y >= 2 && y <= 5) col = (x === 2 || y === 2) ? '#6f7c88' : '#c8d3dc';
+          px(x, y, col);
+        } else if (name === 'water0' || name === 'water1') {
+          const f = name === 'water1' ? 1 : 0;
+          const band = y % 4;
+          const phase = (x + f * 3 + (y >> 2) * 4) % 8;
+          let col = '#1d4fb8';
+          if (band === 1 && phase < 3) col = '#79b2ff';
+          else if (band === 2 && phase < 3) col = '#153f96';
+          px(x, y, col);
+        } else {
+          const t = TEXTURES[name];
+          const col = t.colors[t.rows[y][x]];
+          if (col) px(x, y, col);
+        }
+      }
+    }
+    this.cache.set(key, c);
+    return c;
+  },
+
+  /** Explosion frames, generated once with a fixed pseudo-random seed. */
+  explosion(size, frame) {
+    const key = `boom|${size}|${frame}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const dim = size === 'big' ? 32 : 16;
+    const radii = size === 'big' ? [7, 11, 15] : [3, 5, 7];
+    const r = radii[frame];
+    const [c, ctx] = makeCanvas(dim, dim);
+    let seed = 1234 + frame * 77 + (size === 'big' ? 999 : 0);
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let y = 0; y < dim; y += 2) {
+      for (let x = 0; x < dim; x += 2) {
+        const d = Math.hypot(x + 1 - dim / 2, y + 1 - dim / 2) / r + (rnd() - 0.5) * 0.45;
+        let col = null;
+        if (d < 0.35) col = '#ffffff';
+        else if (d < 0.6) col = '#ffe08a';
+        else if (d < 0.85) col = '#ff8a3d';
+        else if (d < 1.0) col = '#c8322a';
+        if (col) { ctx.fillStyle = col; ctx.fillRect(x, y, 2, 2); }
+      }
+    }
+    this.cache.set(key, c);
+    return c;
+  },
+};
+
+
+/* =====================================================================
+ *  4. Input: keyboard state, polled once per fixed update.
+ * ===================================================================== */
+class Input {
+  constructor(onAnyKey) {
+    this.keymap = {
+      ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down',
+      ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+      Space: 'fire', KeyJ: 'fire',
+      KeyP: 'pause', Escape: 'pause',
+      Enter: 'start', NumpadEnter: 'start',
+      KeyM: 'mute',
+    };
+    this.heldCodes = new Set();
+    this.pressed = new Set();   // actions pressed since the last update step
+    this.dirStack = [];         // held directions, most recent last
+
+    window.addEventListener('keydown', e => {
+      const action = this.keymap[e.code];
+      if (!action) return;
+      e.preventDefault();
+      if (onAnyKey) onAnyKey();
+      if (this.heldCodes.has(e.code)) return; // ignore auto-repeat
+      this.heldCodes.add(e.code);
+      this.pressed.add(action);
+      if (DIRS[action]) {
+        this.dirStack = this.dirStack.filter(d => d !== action);
+        this.dirStack.push(action);
+      }
+    });
+    window.addEventListener('keyup', e => {
+      const action = this.keymap[e.code];
+      if (!action) return;
+      e.preventDefault();
+      this.heldCodes.delete(e.code);
+      if (DIRS[action] && !this.isDown(action)) {
+        this.dirStack = this.dirStack.filter(d => d !== action);
+      }
+    });
+    window.addEventListener('blur', () => { this.heldCodes.clear(); this.dirStack = []; });
+  }
+
+  isDown(action) {
+    for (const code of this.heldCodes) if (this.keymap[code] === action) return true;
+    return false;
+  }
+  wasPressed(action) { return this.pressed.has(action); }
+  /** The most recently pressed direction that is still held, or null. */
+  direction() { return this.dirStack.length ? this.dirStack[this.dirStack.length - 1] : null; }
+  endStep() { this.pressed.clear(); }
+}
+
+
+/* =====================================================================
+ *  5. GameAudio: every sound is synthesized with the Web Audio API.
+ * ===================================================================== */
+class GameAudio {
+  constructor() {
+    this.ctx = null;
+    this.out = null;
+    this.muted = false;
+    this.noiseBuffer = null;
+
+    // Sound table: name -> function using tone()/noise(). Add new sounds here.
+    this.sounds = {
+      fire:     () => { this.tone(760, 0.07, { vol: 0.10, to: 380 }); this.noise(0.05, { vol: 0.08, freq: 3200 }); },
+      brick:    () => this.noise(0.13, { vol: 0.32, freq: 1800, to: 260 }),
+      steel:    () => { this.tone(1500, 0.08, { type: 'triangle', vol: 0.22, to: 950 }); this.tone(2250, 0.05, { vol: 0.05 }); },
+      small:    () => this.noise(0.1, { vol: 0.2, freq: 1100, to: 220 }),
+      hit:      () => this.tone(320, 0.08, { vol: 0.12, to: 200 }),
+      boom:     () => { this.noise(0.45, { vol: 0.55, freq: 900, to: 60 }); this.tone(130, 0.35, { type: 'sawtooth', vol: 0.18, to: 40 }); },
+      baseBoom: () => { this.noise(0.9, { vol: 0.7, freq: 700, to: 40 }); this.tone(95, 0.8, { type: 'sawtooth', vol: 0.22, to: 28 }); },
+      start:    () => this.melody([523, 659, 784, 1047, 784, 1047], 0.1, 'square', 0.1),
+      clear:    () => this.melody([659, 784, 988, 1319], 0.11, 'square', 0.1),
+      life:     () => this.melody([784, 988, 1175, 1568], 0.07, 'square', 0.09),
+      pause:    () => this.melody([660, 990], 0.07, 'square', 0.08),
+      gameover: () => this.melody([392, 330, 262, 196], 0.22, 'triangle', 0.25),
+      select:   () => this.tone(880, 0.05, { vol: 0.07 }),
+    };
+  }
+
+  /** Browsers only allow audio after a user gesture, so this runs on the first key press. */
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.out = this.ctx.createGain();
+      this.out.gain.value = this.muted ? 0 : CONFIG.AUDIO.volume;
+      this.out.connect(this.ctx.destination);
+      const len = this.ctx.sampleRate;
+      this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+
+  toggleMute() {
+    this.muted = !this.muted;
+    if (this.out) this.out.gain.value = this.muted ? 0 : CONFIG.AUDIO.volume;
+  }
+
+  play(name) {
+    if (!this.ctx || this.muted || !this.sounds[name]) return;
+    this.sounds[name]();
+  }
+
+  tone(freq, dur, { type = 'square', vol = 0.2, to = null, delay = 0 } = {}) {
+    const t = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    if (to) osc.frequency.exponentialRampToValueAtTime(to, t + dur);
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(gain).connect(this.out);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  noise(dur, { vol = 0.3, freq = 1200, to = null, delay = 0 } = {}) {
+    const t = this.ctx.currentTime + delay;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(freq, t);
+    if (to) filter.frequency.exponentialRampToValueAtTime(to, t + dur);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(filter).connect(gain).connect(this.out);
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  }
+
+  melody(freqs, step, type, vol) {
+    freqs.forEach((f, i) => this.tone(f, step * 1.1, { type, vol, delay: i * step }));
+  }
+}
+
+
+/* =====================================================================
+ *  6. GameMap: the terrain.
+ *  Terrain is stored at 4px resolution (52x52 cells over the 208px field),
+ *  so a 16px brick tile is 4x4 cells and bullets chip away a quarter of
+ *  a small tile at a time.
+ * ===================================================================== */
+const T = { EMPTY: 0, BRICK: 1, STEEL: 2, WATER: 3, FOREST: 4, ICE: 5, BASE: 6 };
+
+// Stage-map character -> terrain type and which part of the 16px tile it fills
+// (in cells: x0, y0, x1, y1, out of 4).
+const TILE_CHARS = {
+  '.': [T.EMPTY, 0, 0, 4, 4],
+  B: [T.BRICK, 0, 0, 4, 4], S: [T.STEEL, 0, 0, 4, 4], W: [T.WATER, 0, 0, 4, 4],
+  F: [T.FOREST, 0, 0, 4, 4], I: [T.ICE, 0, 0, 4, 4],
+  '[': [T.BRICK, 0, 0, 2, 4], ']': [T.BRICK, 2, 0, 4, 4],
+  '^': [T.BRICK, 0, 0, 4, 2], _: [T.BRICK, 0, 2, 4, 4],
+  '{': [T.STEEL, 0, 0, 2, 4], '}': [T.STEEL, 2, 0, 4, 4],
+};
+
+class GameMap {
+  constructor(stage) {
+    this.size = CONFIG.GRID * CONFIG.TILE;   // 208 px
+    this.n = this.size / CONFIG.CELL;        // 52 cells per side
+    this.cells = new Uint8Array(this.n * this.n);
+    this.parse(stage.map);
+
+    // Keep spawn points and the beacon area clear whatever the map says.
+    const t = CONFIG.TILE;
+    const [px, py] = CONFIG.PLAYER_SPAWN;
+    this.fillPx(px * t, py * t, px * t + t, py * t + t, T.EMPTY);
+    for (const col of CONFIG.ENEMY.spawnColumns) this.fillPx(col * t, 0, col * t + t, t, T.EMPTY);
+    const [bx, by] = CONFIG.BASE_POS;
+    this.fillPx((bx - 1) * t, (by - 1) * t, (bx + 2) * t, (by + 1) * t, T.EMPTY);
+
+    this.base = { x: bx * t, y: by * t, destroyed: false };
+    this.fillPx(this.base.x, this.base.y, this.base.x + t, this.base.y + t, T.BASE);
+
+    // The 8px-thick wall around the beacon (a "fort"), as a list of cells.
+    this.fortCells = [];
+    const c = CONFIG.CELL;
+    for (let y = (this.base.y - 8) / c; y < (this.base.y + t) / c; y++) {
+      for (let x = (this.base.x - 8) / c; x < (this.base.x + t + 8) / c; x++) {
+        if (this.get(x, y) !== T.BASE) this.fortCells.push([x, y]);
+      }
+    }
+    this.buildFort(T.BRICK);
+
+    this.staticLayers = [null, null];  // terrain under tanks (two water frames)
+    this.forestLayer = null;           // forest, drawn over tanks
+    this.dirty = true;
+  }
+
+  parse(rows) {
+    if (rows.length !== CONFIG.GRID) console.warn(`Stage map has ${rows.length} rows, expected ${CONFIG.GRID}`);
+    for (let ty = 0; ty < CONFIG.GRID; ty++) {
+      const row = rows[ty] || '';
+      if (row.length !== CONFIG.GRID) console.warn(`Stage map row ${ty} has ${row.length} characters, expected ${CONFIG.GRID}`);
+      for (let tx = 0; tx < CONFIG.GRID; tx++) {
+        const ch = row[tx] || '.';
+        let def = TILE_CHARS[ch];
+        if (!def) { console.warn(`Unknown map character "${ch}" at ${tx},${ty}`); def = TILE_CHARS['.']; }
+        const [type, x0, y0, x1, y1] = def;
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) this.set(tx * 4 + x, ty * 4 + y, type);
+      }
+    }
+  }
+
+  get(cx, cy) {
+    if (cx < 0 || cy < 0 || cx >= this.n || cy >= this.n) return -1;
+    return this.cells[cy * this.n + cx];
+  }
+
+  set(cx, cy, type) {
+    if (cx < 0 || cy < 0 || cx >= this.n || cy >= this.n) return;
+    this.cells[cy * this.n + cx] = type;
+    this.dirty = true;
+  }
+
+  /** Fills a pixel rectangle [x0,x1) x [y0,y1) with one terrain type. */
+  fillPx(x0, y0, x1, y1, type) {
+    const c = CONFIG.CELL;
+    for (let y = y0 / c; y < y1 / c; y++) for (let x = x0 / c; x < x1 / c; x++) this.set(x, y, type);
+  }
+
+  /** Rebuilds the wall around the beacon from `type` (T.BRICK or T.STEEL). */
+  buildFort(type) {
+    for (const [x, y] of this.fortCells) this.set(x, y, type);
+  }
+
+  /** Calls fn(type, cx, cy) for every cell under a pixel rectangle; stops if fn returns true. */
+  forCells(x, y, w, h, fn) {
+    const c = CONFIG.CELL;
+    const x0 = Math.floor(x / c), x1 = Math.floor((x + w - 0.001) / c);
+    const y0 = Math.floor(y / c), y1 = Math.floor((y + h - 0.001) / c);
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) if (fn(this.get(cx, cy), cx, cy)) return true;
+    }
+    return false;
+  }
+
+  /** True if a tank-sized rectangle would hit something tanks can't drive through. */
+  blocksTank(x, y, w, h) {
+    if (x < 0 || y < 0 || x + w > this.size || y + h > this.size) return true;
+    return this.forCells(x, y, w, h, t => t === T.BRICK || t === T.STEEL || t === T.WATER || t === T.BASE);
+  }
+
+  isIceAt(px, py) {
+    const c = CONFIG.CELL;
+    return this.get(Math.floor(px / c), Math.floor(py / c)) === T.ICE;
+  }
+
+  /**
+   * Resolves a bullet touching terrain. Returns null if nothing was hit, or
+   * { base, brick, steel } telling what happened. Bricks are removed in a
+   * 16px-wide strip across the bullet's path, one 4px layer deep (two layers
+   * and steel too for a steel-breaking bullet).
+   */
+  bulletHit(b) {
+    const s = CONFIG.BULLET_SIZE, half = s / 2;
+    const bx = b.x - half, by = b.y - half;
+    let solid = false, base = false;
+    this.forCells(bx, by, s, s, t => {
+      if (t === T.BASE) base = true;
+      if (t === T.BRICK || t === T.STEEL || t === T.BASE) solid = true;
+      return false;
+    });
+    if (!solid) return null;
+    if (base) return { base: true, brick: false, steel: false };
+
+    const c = CONFIG.CELL;
+    const [dx, dy] = DIRS[b.dir];
+    const vertical = dx === 0;
+    const isSolid = t => t === T.BRICK || t === T.STEEL;
+
+    // Lines (rows for vertical travel, columns for horizontal) under the
+    // hitbox, ordered back to front; the first one holding a solid cell is hit.
+    const a0 = Math.floor((vertical ? by : bx) / c);
+    const a1 = Math.floor(((vertical ? by : bx) + s - 0.001) / c);
+    const lines = [];
+    for (let i = a0; i <= a1; i++) lines.push(i);
+    if ((vertical ? dy : dx) > 0) lines.reverse();
+    const p0 = Math.floor((vertical ? bx : by) / c);
+    const p1 = Math.floor(((vertical ? bx : by) + s - 0.001) / c);
+    let line = null;
+    for (const l of lines) {
+      for (let p = p0; p <= p1; p++) {
+        if (isSolid(vertical ? this.get(p, l) : this.get(l, p))) { line = l; break; }
+      }
+      if (line !== null) break;
+    }
+    if (line === null) return null;
+
+    // The strip across the bullet's path, centred on the bullet.
+    const center = vertical ? b.x : b.y;
+    const s0 = Math.floor((center - 8) / c), s1 = Math.floor((center + 8 - 0.001) / c);
+    const depth = b.breaksSteel ? 2 : 1;
+    const step = vertical ? dy : dx;
+    let brick = false, steel = false;
+    for (let k = 0; k < depth; k++) {
+      const l = line + k * step;
+      for (let p = s0; p <= s1; p++) {
+        const cx = vertical ? p : l, cy = vertical ? l : p;
+        const t = this.get(cx, cy);
+        if (t === T.BRICK) { this.set(cx, cy, T.EMPTY); brick = true; }
+        else if (t === T.STEEL) {
+          steel = true;
+          if (b.breaksSteel) this.set(cx, cy, T.EMPTY);
+        }
+      }
+    }
+    return { base: false, brick, steel: steel && !b.breaksSteel };
+  }
+
+  /** Re-renders the cached terrain layers if anything changed. */
+  refresh() {
+    if (!this.dirty && this.staticLayers[0]) return;
+    const c = CONFIG.CELL;
+    const tex = {
+      [T.BRICK]: Sprites.texture('brick'), [T.STEEL]: Sprites.texture('steel'),
+      [T.ICE]: Sprites.texture('ice'), [T.FOREST]: Sprites.texture('forest'),
+    };
+    for (let f = 0; f < 2; f++) {
+      const [canvas, ctx] = this.staticLayers[f] ? [this.staticLayers[f], this.staticLayers[f].getContext('2d')] : makeCanvas(this.size, this.size);
+      ctx.clearRect(0, 0, this.size, this.size);
+      tex[T.WATER] = Sprites.texture('water' + f);
+      this.drawCells(ctx, tex, t => t === T.BRICK || t === T.STEEL || t === T.ICE || t === T.WATER);
+      this.staticLayers[f] = canvas;
+    }
+    if (!this.forestLayer) {
+      const [canvas, ctx] = makeCanvas(this.size, this.size);
+      this.drawCells(ctx, tex, t => t === T.FOREST);
+      this.forestLayer = canvas;
+    }
+    this.dirty = false;
+  }
+
+  drawCells(ctx, tex, filter) {
+    const c = CONFIG.CELL;
+    for (let cy = 0; cy < this.n; cy++) {
+      for (let cx = 0; cx < this.n; cx++) {
+        const t = this.cells[cy * this.n + cx];
+        if (!filter(t)) continue;
+        const x = cx * c, y = cy * c;
+        ctx.drawImage(tex[t], x % 8, y % 8, c, c, x, y, c, c);
+      }
+    }
+  }
+
+  drawGround(ctx, tick) {
+    this.refresh();
+    ctx.drawImage(this.staticLayers[(tick >> 5) & 1], 0, 0);
+    ctx.drawImage(Sprites.beacon(this.base.destroyed), this.base.x, this.base.y);
+  }
+
+  drawForest(ctx) {
+    this.refresh();
+    ctx.drawImage(this.forestLayer, 0, 0);
+  }
+}
+
+
+/* =====================================================================
+ *  7. Bullet
+ * ===================================================================== */
+class Bullet {
+  constructor(owner, x, y, dir, speed, breaksSteel) {
+    this.owner = owner;
+    this.team = owner.team;
+    this.x = x;            // centre of the bullet
+    this.y = y;
+    this.dir = dir;
+    this.speed = speed;
+    this.breaksSteel = breaksSteel;
+    this.alive = true;
+  }
+
+  /** Moves in steps of at most 2px so fast bullets never skip a wall. */
+  update(dt, game) {
+    const [dx, dy] = DIRS[this.dir];
+    let dist = this.speed * dt;
+    while (dist > 0 && this.alive) {
+      const s = Math.min(2, dist);
+      dist -= s;
+      this.x += dx * s;
+      this.y += dy * s;
+      game.resolveBullet(this);
+    }
+  }
+
+  kill() {
+    if (!this.alive) return;
+    this.alive = false;
+    this.owner.bulletsOut = Math.max(0, this.owner.bulletsOut - 1);
+  }
+
+  draw(ctx) {
+    const x = Math.round(this.x), y = Math.round(this.y);
+    ctx.fillStyle = '#f6f2e6';
+    if (isHorizontal(this.dir)) ctx.fillRect(x - 2, y - 1, 4, 3);
+    else ctx.fillRect(x - 1, y - 2, 3, 4);
+  }
+}
+
+
+/* =====================================================================
+ *  8. Tanks
+ * ===================================================================== */
+class Tank {
+  constructor(game, { x, y, dir, team, shape, color, speed, bulletSpeed, hp = 1 }) {
+    this.game = game;
+    this.x = x; this.y = y;        // top-left corner, field pixels
+    this.size = CONFIG.TILE;       // 16x16 hitbox
+    this.dir = dir;
+    this.team = team;              // 'player' or 'enemy'
+    this.shape = shape;
+    this.color = color;
+    this.speed = speed;
+    this.bulletSpeed = bulletSpeed;
+    this.maxBullets = 1;
+    this.breaksSteel = false;
+    this.hp = hp;
+    this.bulletsOut = 0;
+    this.shield = 0;               // seconds of invulnerability left
+    this.frozen = false;           // set by a freeze power-up; frozen tanks neither move nor fire
+    this.spawnTimer = 0;           // > 0 while the spawn sparkle plays
+    this.alive = true;
+    this.moving = false;
+    this.anim = 0;
+    this.animClock = 0;
+  }
+
+  /** On the field and solid (not dead, not still spawning). */
+  get active() { return this.alive && this.spawnTimer <= 0; }
+  get cx() { return this.x + this.size / 2; }
+  get cy() { return this.y + this.size / 2; }
+
+  /** Would this tank at (x, y) bump into another tank it isn't already overlapping? */
+  hitsTank(x, y) {
+    const s = this.size;
+    for (const o of this.game.allTanks()) {
+      if (o === this || !o.active) continue;
+      if (overlap(x, y, s, s, o.x, o.y, o.size, o.size) && !overlap(this.x, this.y, s, s, o.x, o.y, o.size, o.size)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Turns to `dir`. Turning onto the other axis snaps the tank to the 8px
+   * grid, which is what lets 16px tanks slip through 16px gaps.
+   */
+  turn(dir) {
+    if (dir === this.dir) return;
+    if (isHorizontal(dir) !== isHorizontal(this.dir)) {
+      const map = this.game.map;
+      const axis = isHorizontal(this.dir) ? 'x' : 'y';
+      const v = this[axis];
+      for (const snapped of [Math.round(v / 8) * 8, Math.floor(v / 8) * 8, Math.ceil(v / 8) * 8]) {
+        const nx = axis === 'x' ? snapped : this.x;
+        const ny = axis === 'y' ? snapped : this.y;
+        if (!map.blocksTank(nx, ny, this.size, this.size)) { this.x = nx; this.y = ny; break; }
+      }
+    }
+    this.dir = dir;
+  }
+
+  /** Moves `dist` px forward. Returns false if a wall, edge or tank stopped it. */
+  move(dist) {
+    const map = this.game.map;
+    const [dx, dy] = DIRS[this.dir];
+    const s = this.size, c = CONFIG.CELL;
+    let nx = this.x + dx * dist, ny = this.y + dy * dist;
+    let blocked = false;
+
+    if (map.blocksTank(nx, ny, s, s)) {
+      blocked = true;
+      // Slide up flush against the obstacle (terrain sits on a 4px grid).
+      if (dx > 0) nx = Math.floor((nx + s) / c) * c - s;
+      if (dx < 0) nx = Math.ceil(nx / c) * c;
+      if (dy > 0) ny = Math.floor((ny + s) / c) * c - s;
+      if (dy < 0) ny = Math.ceil(ny / c) * c;
+      nx = clamp(nx, 0, map.size - s);
+      ny = clamp(ny, 0, map.size - s);
+      if (map.blocksTank(nx, ny, s, s)) { nx = this.x; ny = this.y; }
+    }
+    if (this.hitsTank(nx, ny)) { nx = this.x; ny = this.y; blocked = true; }
+
+    this.x = nx; this.y = ny;
+    return !blocked;
+  }
+
+  fire() {
+    if (this.bulletsOut >= this.maxBullets) return false;
+    const [dx, dy] = DIRS[this.dir];
+    const bx = this.cx + dx * this.size / 2, by = this.cy + dy * this.size / 2;
+    this.game.bullets.push(new Bullet(this, bx, by, this.dir, this.bulletSpeed, this.breaksSteel));
+    this.bulletsOut++;
+    return true;
+  }
+
+  /** Shared per-step bookkeeping. Returns false while the tank isn't ready to act. */
+  tick(dt) {
+    if (this.spawnTimer > 0) { this.spawnTimer -= dt; this.onSpawnTick(); return false; }
+    if (this.shield > 0) this.shield -= dt;
+    if (this.moving) {
+      this.animClock += dt;
+      if (this.animClock >= 1 / 15) { this.animClock = 0; this.anim ^= 1; }
+    }
+    return true;
+  }
+
+  onSpawnTick() {}
+
+  /** Colour used for the sprite this frame (subclasses override for flashing / armor). */
+  drawColor() { return this.color; }
+
+  draw(ctx, tick) {
+    if (!this.alive) return;
+    const x = Math.round(this.x), y = Math.round(this.y);
+    if (this.spawnTimer > 0) { drawSparkle(ctx, x + 8, y + 8, tick); return; }
+    ctx.drawImage(Sprites.tank(this.shape, this.drawColor(tick), this.dir, this.anim), x, y);
+    if (this.shield > 0) drawShield(ctx, x, y, tick);
+  }
+}
+
+class PlayerTank extends Tank {
+  constructor(game) {
+    const [sx, sy] = CONFIG.PLAYER_SPAWN;
+    super(game, {
+      x: sx * CONFIG.TILE, y: sy * CONFIG.TILE, dir: 'up', team: 'player', shape: 'player',
+      color: CONFIG.PLAYER.color, speed: CONFIG.PLAYER.speed, bulletSpeed: 0,
+    });
+    this.lives = CONFIG.PLAYER.lives;
+    this.level = 0;
+    this.applyLevel();
+    this.respawnTimer = 0;
+    this.fireClock = 0;
+    this.slideTime = 0;
+    this.spawn();
+  }
+
+  applyLevel() {
+    const lv = CONFIG.PLAYER.levels[this.level];
+    this.bulletSpeed = lv.bulletSpeed;
+    this.maxBullets = lv.maxBullets;
+    this.breaksSteel = lv.breaksSteel;
+  }
+
+  /** Star pickup: one power level up (max 3). */
+  powerUp() {
+    this.level = Math.min(this.level + 1, CONFIG.PLAYER.levels.length - 1);
+    this.applyLevel();
+  }
+
+  /** Places the tank at the spawn point with the sparkle, then the shield. */
+  spawn() {
+    const [sx, sy] = CONFIG.PLAYER_SPAWN;
+    this.x = sx * CONFIG.TILE; this.y = sy * CONFIG.TILE;
+    this.dir = 'up';
+    this.alive = true;
+    this.moving = false;
+    this.slideTime = 0;
+    this.spawnTimer = CONFIG.PLAYER.spawnTime;
+  }
+
+  onSpawnTick() {
+    if (this.spawnTimer <= 0) this.shield = CONFIG.PLAYER.shieldTime;
+  }
+
+  update(dt, input, controls) {
+    if (!this.alive) {
+      if (this.lives > 0 && this.respawnTimer > 0) {
+        this.respawnTimer -= dt;
+        if (this.respawnTimer <= 0) this.spawn();
+      }
+      return;
+    }
+    if (!this.tick(dt)) return;
+    if (!controls || this.frozen) { this.moving = false; return; }
+
+    // Movement: the last held direction wins. On ice the tank keeps sliding briefly.
+    const want = input.direction();
+    const onIce = this.game.map.isIceAt(this.cx, this.cy);
+    if (want) {
+      this.turn(want);
+      this.move(this.speed * dt);
+      this.moving = true;
+      this.slideTime = onIce ? CONFIG.ICE_SLIDE : 0;
+    } else if (this.slideTime > 0) {
+      this.slideTime -= dt;
+      if (!this.move(this.speed * dt)) this.slideTime = 0;
+      this.moving = true;
+    } else {
+      this.moving = false;
+    }
+
+    // Firing: press or hold. Holding fires again as soon as a bullet is free.
+    if (this.fireClock > 0) this.fireClock -= dt;
+    if (input.isDown('fire') && this.fireClock <= 0 && this.fire()) {
+      this.fireClock = CONFIG.PLAYER.fireCooldown;
+      this.game.audio.play('fire');
+    }
+  }
+
+  hit() {
+    if (this.shield > 0) return;
+    this.alive = false;
+    this.lives--;
+    this.level = 0;
+    this.applyLevel();
+    this.game.explode(this.cx, this.cy, 'big');
+    this.game.audio.play('boom');
+    if (this.lives > 0) this.respawnTimer = CONFIG.PLAYER.respawnDelay;
+  }
+}
+
+class EnemyTank extends Tank {
+  constructor(game, kind, x, y) {
+    const def = CONFIG.ENEMY_TYPES[kind];
+    super(game, {
+      x, y, dir: 'down', team: 'enemy', shape: def.shape, color: def.color,
+      speed: def.speed, bulletSpeed: def.bulletSpeed, hp: def.hp,
+    });
+    this.kind = kind;
+    this.def = def;
+    this.spawnTimer = CONFIG.ENEMY.spawnTime;
+    this.turnClock = rand(CONFIG.AI.turnMin, CONFIG.AI.turnMax);
+    this.fireClock = rand(CONFIG.AI.fireMin, CONFIG.AI.fireMax);
+    this.stuck = 0;
+  }
+
+  /** A direction that heads roughly toward a point. */
+  dirToward(tx, ty) {
+    const dx = tx - this.cx, dy = ty - this.cy;
+    const preferX = Math.abs(dx) > Math.abs(dy) ? Math.random() < 0.75 : Math.random() < 0.25;
+    if (preferX && Math.abs(dx) >= 4) return dx < 0 ? 'left' : 'right';
+    if (Math.abs(dy) >= 4) return dy < 0 ? 'up' : 'down';
+    return dx < 0 ? 'left' : 'right';
+  }
+
+  /** Picks a new direction: mostly down, sometimes for the beacon or the player. */
+  chooseDir(avoid) {
+    const ai = CONFIG.AI;
+    const g = this.game;
+    const r = Math.random();
+    let d;
+    if (r < ai.baseBias) d = this.dirToward(g.map.base.x + 8, g.map.base.y + 8);
+    else if (r < ai.baseBias + ai.downBias) d = 'down';
+    else if (r < ai.baseBias + ai.downBias + ai.playerBias && g.player.active) d = this.dirToward(g.player.cx, g.player.cy);
+    else d = pick(DIR_LIST);
+    if (d === avoid) d = pick(DIR_LIST.filter(x => x !== avoid));
+    return d;
+  }
+
+  update(dt) {
+    if (!this.tick(dt)) return;
+    if (this.frozen) { this.moving = false; return; }
+    const ai = CONFIG.AI;
+
+    this.moving = true;
+    if (this.move(this.speed * dt)) {
+      this.stuck = 0;
+    } else {
+      this.stuck += dt;
+      if (this.stuck > ai.stuckTurn) {
+        this.stuck = 0;
+        // Blocked: half the time shoot the obstacle first (digs through brick).
+        if (Math.random() < 0.5) this.fire();
+        this.turn(this.chooseDir(this.dir));
+      }
+    }
+
+    this.turnClock -= dt;
+    if (this.turnClock <= 0) {
+      this.turnClock = rand(ai.turnMin, ai.turnMax);
+      this.turn(this.chooseDir(null));
+    }
+
+    this.fireClock -= dt;
+    if (this.fireClock <= 0) {
+      this.fireClock = rand(ai.fireMin, ai.fireMax);
+      this.fire();
+    }
+  }
+
+  hit(byPlayer) {
+    this.hp--;
+    if (this.hp > 0) { this.game.audio.play('hit'); return; }
+    this.alive = false;
+    this.game.explode(this.cx, this.cy, 'big');
+    this.game.audio.play('boom');
+    this.game.onEnemyKilled(this, byPlayer);
+  }
+}
+
+/** Four-point star shown while a tank materializes. */
+function drawSparkle(ctx, cx, cy, tick) {
+  const r = [2, 4, 6, 4][(tick >> 2) & 3];
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(cx - r, cy, r * 2, 1);
+  ctx.fillRect(cx, cy - r, 1, r * 2);
+  ctx.fillStyle = '#9fe8ff';
+  ctx.fillRect(cx - 1, cy - 1, 3, 3);
+  if (r > 3) {
+    ctx.fillRect(cx - 2, cy - 2, 1, 1); ctx.fillRect(cx + 2, cy - 2, 1, 1);
+    ctx.fillRect(cx - 2, cy + 2, 1, 1); ctx.fillRect(cx + 2, cy + 2, 1, 1);
+  }
+}
+
+/** Shimmering square ring around a protected tank. */
+function drawShield(ctx, x, y, tick) {
+  const phase = (tick >> 1) & 3;
+  for (let i = 0; i < 64; i++) {
+    if (((i + phase) & 3) > 1) continue;
+    let px, py;
+    if (i < 16) { px = x + i; py = y - 1; }
+    else if (i < 32) { px = x + 16; py = y + (i - 16); }
+    else if (i < 48) { px = x + 15 - (i - 32); py = y + 16; }
+    else { px = x - 1; py = y + 15 - (i - 48); }
+    ctx.fillStyle = (i & 4) ? '#ffffff' : '#7fe7ff';
+    ctx.fillRect(px, py, 1, 1);
+  }
+}
+
+
+/* =====================================================================
+ *  9. UI: bitmap text, the side panel and the full-screen cards.
+ * ===================================================================== */
+class UI {
+  constructor(game) { this.game = game; }
+
+  /** Width in px of a string at a scale. */
+  textWidth(str, scale = 1) { return String(str).length * 6 * scale - scale; }
+
+  text(ctx, str, x, y, color, scale = 1, align = 'left') {
+    str = String(str).toUpperCase();
+    const w = this.textWidth(str, scale);
+    if (align === 'center') x -= Math.floor(w / 2);
+    else if (align === 'right') x -= w;
+    ctx.fillStyle = color;
+    for (let i = 0; i < str.length; i++) {
+      const glyph = FONT[str[i]] || FONT['?'];
+      for (let r = 0; r < 7; r++) {
+        const bits = glyph[r];
+        if (!bits) continue;
+        for (let c = 0; c < 5; c++) {
+          if (bits & (16 >> c)) ctx.fillRect(x + (i * 6 + c) * scale, y + r * scale, scale, scale);
+        }
+      }
+    }
+  }
+
+  /** Big title letters where every font pixel is a 4x4 piece of brick wall. */
+  brickText(ctx, str, cx, y) {
+    const scale = 4;
+    const tex = Sprites.texture('brick');
+    const x0 = cx - Math.floor(this.textWidth(str, scale) / 2);
+    for (let i = 0; i < str.length; i++) {
+      const glyph = FONT[str[i]] || FONT['?'];
+      for (let r = 0; r < 7; r++) {
+        for (let c = 0; c < 5; c++) {
+          if (!(glyph[r] & (16 >> c))) continue;
+          const px = x0 + (i * 6 + c) * scale, py = y + r * scale;
+          ctx.drawImage(tex, px % 8, py % 8, 4, 4, px, py, 4, 4);
+        }
+      }
+    }
+  }
+
+  /** Top bar (score, hi score) and the right-hand panel. */
+  drawHud(ctx) {
+    const g = this.game, C = CONFIG.COLORS;
+    this.text(ctx, 'SCORE ' + String(g.score).padStart(6, '0'), CONFIG.FIELD_X, 5, C.text);
+    this.text(ctx, 'HI ' + String(g.hiScore).padStart(6, '0'), CONFIG.FIELD_X + 208, 5, C.accent, 1, 'right');
+
+    const px = CONFIG.FIELD_X + 208 + 8;
+    // Enemies still waiting to enter, two columns.
+    const icon = Sprites.icon('enemy', { x: C.panelInk });
+    for (let i = 0; i < g.queue.length; i++) {
+      ctx.drawImage(icon, px + (i % 2) * 9, CONFIG.FIELD_Y + 2 + Math.floor(i / 2) * 9);
+    }
+    // Lives
+    const ly = CONFIG.FIELD_Y + 120;
+    this.text(ctx, '1P', px, ly, C.panelInk);
+    ctx.drawImage(Sprites.icon('enemy', { x: CONFIG.PLAYER.color }), px, ly + 9);
+    this.text(ctx, Math.max(0, g.player.lives), px + 10, ly + 9, C.panelInk);
+    // Stage number
+    const sy = CONFIG.FIELD_Y + 160;
+    ctx.drawImage(Sprites.icon('flag', { x: C.panelInk, r: C.accent }), px, sy);
+    this.text(ctx, g.stageNumber, px + 2, sy + 10, C.panelInk);
+
+    if (g.audio.muted) this.text(ctx, 'MUTE', px, CONFIG.FIELD_Y + 196, C.dim);
+  }
+
+  drawTitle(ctx) {
+    const g = this.game, C = CONFIG.COLORS, W = CONFIG.VIEW_W;
+    ctx.fillStyle = C.field;
+    ctx.fillRect(0, 0, W, CONFIG.VIEW_H);
+    this.text(ctx, 'HI ' + String(g.hiScore).padStart(6, '0'), W / 2, 12, C.accent, 1, 'center');
+    this.brickText(ctx, 'BRICK', W / 2, 32);
+    this.brickText(ctx, 'FRONT', W / 2, 68);
+    // a little parade of tanks
+    const kinds = [['player', CONFIG.PLAYER.color, 'right'], ['basic', '#8b97b0', 'left']];
+    ctx.drawImage(Sprites.tank(kinds[0][0], kinds[0][1], kinds[0][2], (g.tick >> 3) & 1), W / 2 - 28, 102);
+    ctx.drawImage(Sprites.tank(kinds[1][0], kinds[1][1], kinds[1][2], (g.tick >> 3) & 1), W / 2 + 12, 102);
+    this.text(ctx, 'DEFEND THE BEACON', W / 2, 124, C.dim, 1, 'center');
+
+    const n = CONFIG.STAGES.length;
+    this.text(ctx, `< STAGE ${g.selectedStage + 1} >`, W / 2, 140, C.text, 1, 'center');
+    this.text(ctx, CONFIG.STAGES[g.selectedStage].name, W / 2, 150, C.dim, 1, 'center');
+    if ((g.tick >> 5) & 1) this.text(ctx, 'PRESS ENTER', W / 2, 168, C.accent, 1, 'center');
+
+    this.text(ctx, 'MOVE  ARROWS / WASD', W / 2, 192, C.dim, 1, 'center');
+    this.text(ctx, 'FIRE  SPACE / J', W / 2, 202, C.dim, 1, 'center');
+    this.text(ctx, 'P PAUSE   M MUTE', W / 2, 212, C.dim, 1, 'center');
+    this.text(ctx, `${n} STAGES`, W / 2, 226, '#3b4060', 1, 'center');
+  }
+
+  drawIntro(ctx) {
+    const g = this.game, C = CONFIG.COLORS;
+    ctx.fillStyle = C.frame;
+    ctx.fillRect(0, 0, CONFIG.VIEW_W, CONFIG.VIEW_H);
+    this.text(ctx, `STAGE ${g.stageNumber}`, CONFIG.VIEW_W / 2, 100, C.text, 2, 'center');
+    this.text(ctx, g.stage.name, CONFIG.VIEW_W / 2, 124, C.accent, 1, 'center');
+  }
+
+  /** Overlay drawn on top of the field (pause, clear, game over). */
+  drawOverlay(ctx) {
+    const g = this.game, C = CONFIG.COLORS;
+    const cx = CONFIG.FIELD_X + 104, cy = CONFIG.FIELD_Y + 104;
+    const banner = (label, color) => {
+      const w = this.textWidth(label, 2) + 16;
+      ctx.fillStyle = 'rgba(7,8,15,0.78)';
+      ctx.fillRect(cx - w / 2, cy - 14, w, 28);
+      this.text(ctx, label, cx, cy - 7, color, 2, 'center');
+    };
+    if (g.state === 'play' && g.paused && ((g.tick >> 4) & 1)) banner('PAUSE', C.accent);
+    if (g.state === 'clear') banner('STAGE CLEAR', C.text);
+    if (g.state === 'gameover') {
+      banner('GAME OVER', C.danger);
+      if (g.stateTime > CONFIG.TIMING.gameOverDelay && ((g.tick >> 5) & 1)) {
+        this.text(ctx, 'PRESS ENTER', cx, cy + 22, C.text, 1, 'center');
+      }
+    }
+  }
+}
+
+
+/* =====================================================================
+ *  10. Game: state machine, fixed-timestep loop and rendering.
+ *  States: title -> intro -> play -> clear -> intro (next stage) ...
+ *          play -> gameover -> title
+ * ===================================================================== */
+class Game {
+  constructor(canvas) {
+    this.view = canvas;
+    this.viewCtx = canvas.getContext('2d');
+    [this.buffer, this.ctx] = makeCanvas(CONFIG.VIEW_W, CONFIG.VIEW_H);
+
+    this.audio = new GameAudio();
+    this.input = new Input(() => this.audio.unlock());
+    this.ui = new UI(this);
+
+    this.hiScore = this.loadHiScore();
+    this.selectedStage = 0;
+    this.tick = 0;
+    this.setState('title');
+
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'play') this.paused = true;
+    });
+
+    this.acc = 0;
+    this.last = null;
+    requestAnimationFrame(t => this.frame(t));
+  }
+
+  /* ---------- persistence ---------- */
+  loadHiScore() {
+    try {
+      const v = parseInt(localStorage.getItem(CONFIG.STORAGE_KEY), 10);
+      return Number.isFinite(v) ? v : CONFIG.DEFAULT_HI_SCORE;
+    } catch (e) { return CONFIG.DEFAULT_HI_SCORE; }
+  }
+  saveHiScore() {
+    try { localStorage.setItem(CONFIG.STORAGE_KEY, String(this.hiScore)); } catch (e) { /* storage blocked */ }
+  }
+
+  /* ---------- scaling ---------- */
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const fit = Math.min(window.innerWidth * dpr / CONFIG.VIEW_W, window.innerHeight * dpr / CONFIG.VIEW_H);
+    const scale = fit >= 1 ? Math.floor(fit) : fit;   // whole-number scale when there's room
+    this.view.width = Math.round(CONFIG.VIEW_W * scale);
+    this.view.height = Math.round(CONFIG.VIEW_H * scale);
+    this.view.style.width = this.view.width / dpr + 'px';
+    this.view.style.height = this.view.height / dpr + 'px';
+    this.viewCtx.imageSmoothingEnabled = false;
+  }
+
+  /* ---------- flow ---------- */
+  setState(s) {
+    this.state = s;
+    this.stateTime = 0;
+  }
+
+  newGame(stageIndex) {
+    this.score = 0;
+    this.nextLifeAt = CONFIG.EXTRA_LIFE_EVERY;
+    this.loop = 0;                   // how many times every stage has been cleared
+    this.stageIndex = stageIndex;
+    this.player = null;
+    this.loadStage();
+  }
+
+  get stageNumber() { return this.loop * CONFIG.STAGES.length + this.stageIndex + 1; }
+
+  loadStage() {
+    this.stage = CONFIG.STAGES[this.stageIndex];
+    this.map = new GameMap(this.stage);
+    this.bullets = [];
+    this.enemies = [];
+    this.effects = [];
+    this.kills = {};                 // kills per enemy kind this stage
+    this.paused = false;
+    this.ending = 0;                 // > 0 while the game-over pause runs
+    this.clearClock = 0;
+
+    // Enemy roster for this stage, shuffled.
+    const roster = this.stage.enemies || { basic: CONFIG.ENEMY.perStage };
+    this.queue = [];
+    for (const [kind, count] of Object.entries(roster)) {
+      if (!CONFIG.ENEMY_TYPES[kind]) { console.warn(`Unknown enemy kind "${kind}"`); continue; }
+      for (let i = 0; i < count; i++) this.queue.push(kind);
+    }
+    for (let i = this.queue.length - 1; i > 0; i--) {
+      const j = (Math.random() * (i + 1)) | 0;
+      [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
+    }
+    const e = CONFIG.ENEMY;
+    this.spawnInterval = Math.max(e.minSpawnInterval, e.spawnInterval - (this.stageNumber - 1) * e.intervalStepPerStage);
+    this.spawnClock = e.firstSpawnDelay;
+    this.spawnIndex = 0;
+
+    // The player keeps lives, score and power level between stages.
+    if (!this.player) this.player = new PlayerTank(this);
+    else if (this.player.lives > 0) { this.player.bulletsOut = 0; this.player.shield = 0; this.player.spawn(); }
+
+    this.setState('intro');
+  }
+
+  nextStage() {
+    this.stageIndex++;
+    if (this.stageIndex >= CONFIG.STAGES.length) { this.stageIndex = 0; this.loop++; }
+    this.loadStage();
+  }
+
+  allTanks() { return this.player ? [this.player, ...this.enemies] : this.enemies; }
+
+  addScore(n) {
+    this.score += n;
+    while (this.score >= this.nextLifeAt) {
+      this.nextLifeAt += CONFIG.EXTRA_LIFE_EVERY;
+      this.player.lives++;
+      this.audio.play('life');
+    }
+    if (this.score > this.hiScore) this.hiScore = this.score;
+  }
+
+  /** Called whenever an enemy is destroyed. Power-up drops hook in here. */
+  onEnemyKilled(enemy, byPlayer) {
+    this.kills[enemy.kind] = (this.kills[enemy.kind] || 0) + 1;
+    if (byPlayer) {
+      this.addScore(enemy.def.score);
+      this.effects.push({ kind: 'score', x: enemy.cx, y: enemy.cy, t: 0, dur: CONFIG.SCORE_POPUP_TIME, text: String(enemy.def.score) });
+    }
+  }
+
+  destroyBase() {
+    if (this.map.base.destroyed) return;
+    this.map.base.destroyed = true;
+    this.explode(this.map.base.x + 8, this.map.base.y + 8, 'big');
+    this.audio.play('baseBoom');
+  }
+
+  explode(x, y, size) {
+    this.effects.push({ kind: size, x, y, t: 0, dur: size === 'big' ? 0.45 : 0.2 });
+  }
+
+  gameOver() {
+    this.setState('gameover');
+    this.saveHiScore();
+    this.audio.play('gameover');
+  }
+
+  /* ---------- per-bullet collision ---------- */
+  resolveBullet(b) {
+    const s = CONFIG.BULLET_SIZE, h = s / 2, size = this.map.size;
+
+    // Field edge
+    if (b.x - h < 0 || b.y - h < 0 || b.x + h > size || b.y + h > size) {
+      b.kill();
+      this.explode(clamp(b.x, 0, size), clamp(b.y, 0, size), 'small');
+      if (b.team === 'player') this.audio.play('steel');
+      return;
+    }
+
+    // Terrain
+    const hit = this.map.bulletHit(b);
+    if (hit) {
+      b.kill();
+      this.explode(b.x, b.y, 'small');
+      if (hit.base) { this.destroyBase(); return; }
+      if (b.team === 'player') this.audio.play(hit.brick ? 'brick' : 'steel');
+      return;
+    }
+
+    // Tanks of the other team
+    for (const t of this.allTanks()) {
+      if (!t.active || t.team === b.team) continue;
+      if (overlap(b.x - h, b.y - h, s, s, t.x, t.y, t.size, t.size)) {
+        b.kill();
+        t.hit(b.team === 'player');
+        return;
+      }
+    }
+
+    // Opposing bullets cancel each other out
+    for (const o of this.bullets) {
+      if (o === b || !o.alive || o.team === b.team) continue;
+      if (overlap(b.x - h, b.y - h, s, s, o.x - h, o.y - h, s, s)) {
+        b.kill(); o.kill();
+        this.explode(b.x, b.y, 'small');
+        return;
+      }
+    }
+  }
+
+  /* ---------- update ---------- */
+  frame(ts) {
+    requestAnimationFrame(t => this.frame(t));
+    if (this.last === null) this.last = ts;
+    let elapsed = (ts - this.last) / 1000;
+    this.last = ts;
+    if (elapsed > 0.25) elapsed = 0.25;   // don't try to catch up after a long stall
+    this.acc += elapsed;
+    let steps = 0;
+    while (this.acc >= CONFIG.STEP && steps < 5) {
+      this.update(CONFIG.STEP);
+      this.input.endStep();
+      this.acc -= CONFIG.STEP;
+      steps++;
+    }
+    if (steps === 5) this.acc = 0;
+    this.render();
+  }
+
+  update(dt) {
+    this.tick++;
+    this.stateTime += dt;
+    const input = this.input;
+    if (input.wasPressed('mute')) this.audio.toggleMute();
+
+    switch (this.state) {
+      case 'title': {
+        const n = CONFIG.STAGES.length;
+        if (input.wasPressed('left') || input.wasPressed('down')) { this.selectedStage = (this.selectedStage + n - 1) % n; this.audio.play('select'); }
+        if (input.wasPressed('right') || input.wasPressed('up')) { this.selectedStage = (this.selectedStage + 1) % n; this.audio.play('select'); }
+        if (input.wasPressed('start')) this.newGame(this.selectedStage);
+        break;
+      }
+      case 'intro':
+        if (this.stateTime >= CONFIG.TIMING.intro) { this.setState('play'); this.audio.play('start'); }
+        break;
+      case 'play':
+        if (input.wasPressed('pause') || (input.wasPressed('start') && this.paused)) {
+          this.paused = !this.paused;
+          this.audio.play('pause');
+        }
+        if (!this.paused) this.updatePlay(dt);
+        break;
+      case 'clear':
+        if (this.stateTime >= CONFIG.TIMING.clearScreen) this.nextStage();
+        break;
+      case 'gameover':
+        this.updateEffects(dt);
+        if (this.stateTime > CONFIG.TIMING.gameOverDelay && input.wasPressed('start')) this.setState('title');
+        break;
+    }
+  }
+
+  updatePlay(dt) {
+    this.updateSpawner(dt);
+    this.player.update(dt, this.input, this.ending <= 0);
+    for (const e of this.enemies) e.update(dt);
+    for (const b of this.bullets) if (b.alive) b.update(dt, this);
+    this.bullets = this.bullets.filter(b => b.alive);
+    this.enemies = this.enemies.filter(e => e.alive);
+    this.updateEffects(dt);
+
+    if (this.ending > 0) {
+      this.ending -= dt;
+      if (this.ending <= 0) this.gameOver();
+      return;
+    }
+    if (this.map.base.destroyed || (this.player.lives <= 0 && !this.player.alive)) {
+      this.ending = CONFIG.TIMING.gameOverDelay;
+      return;
+    }
+    if (this.queue.length === 0 && this.enemies.length === 0) {
+      this.clearClock += dt;
+      if (this.clearClock >= CONFIG.TIMING.clearDelay) {
+        this.setState('clear');
+        this.saveHiScore();
+        this.audio.play('clear');
+      }
+    }
+  }
+
+  /** Brings enemies in from the top spawn points, in rotation. */
+  updateSpawner(dt) {
+    if (this.queue.length === 0 || this.enemies.length >= CONFIG.ENEMY.maxOnScreen) return;
+    this.spawnClock -= dt;
+    if (this.spawnClock > 0) return;
+    const cols = CONFIG.ENEMY.spawnColumns;
+    const x = cols[this.spawnIndex % cols.length] * CONFIG.TILE, y = 0;
+    // Wait while something is parked on the spawn point.
+    for (const t of this.allTanks()) {
+      if (t.alive && overlap(x, y, 16, 16, t.x, t.y, t.size, t.size)) return;
+    }
+    this.enemies.push(new EnemyTank(this, this.queue.shift(), x, y));
+    this.spawnIndex++;
+    this.spawnClock = this.spawnInterval;
+  }
+
+  updateEffects(dt) {
+    for (const fx of this.effects) fx.t += dt;
+    this.effects = this.effects.filter(fx => fx.t < fx.dur);
+  }
+
+  /* ---------- render ---------- */
+  render() {
+    const ctx = this.ctx, C = CONFIG.COLORS;
+    ctx.fillStyle = C.frame;
+    ctx.fillRect(0, 0, CONFIG.VIEW_W, CONFIG.VIEW_H);
+
+    if (this.state === 'title') this.ui.drawTitle(ctx);
+    else if (this.state === 'intro') this.ui.drawIntro(ctx);
+    else {
+      this.renderField(ctx);
+      this.ui.drawHud(ctx);
+      this.ui.drawOverlay(ctx);
+    }
+
+    this.viewCtx.imageSmoothingEnabled = false;
+    this.viewCtx.drawImage(this.buffer, 0, 0, this.view.width, this.view.height);
+  }
+
+  renderField(ctx) {
+    const size = this.map.size;
+    ctx.save();
+    ctx.translate(CONFIG.FIELD_X, CONFIG.FIELD_Y);
+    ctx.beginPath();
+    ctx.rect(0, 0, size, size);
+    ctx.clip();
+    ctx.fillStyle = CONFIG.COLORS.field;
+    ctx.fillRect(0, 0, size, size);
+
+    this.map.drawGround(ctx, this.tick);
+    for (const t of this.allTanks()) t.draw(ctx, this.tick);
+    for (const b of this.bullets) b.draw(ctx);
+    this.map.drawForest(ctx);
+
+    for (const fx of this.effects) {
+      if (fx.kind === 'score') {
+        this.ui.text(ctx, fx.text, Math.round(fx.x), Math.round(fx.y - 3 - fx.t * 6), '#ffffff', 1, 'center');
+      } else {
+        const frames = fx.kind === 'big' ? [0, 1, 2, 2, 1] : [0, 1, 2];
+        const f = frames[Math.min(frames.length - 1, Math.floor(fx.t / fx.dur * frames.length))];
+        const img = Sprites.explosion(fx.kind, f);
+        ctx.drawImage(img, Math.round(fx.x - img.width / 2), Math.round(fx.y - img.height / 2));
+      }
+    }
+    ctx.restore();
+  }
+}
+
+// Boot. `window.game` is exposed for tinkering from the browser console.
+window.game = new Game(document.getElementById('screen'));
+</script>
+</body>
+</html>
